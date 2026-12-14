@@ -3,6 +3,7 @@ import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import portalocker
 import pytest
 from PIL import Image
@@ -11,8 +12,14 @@ from test_workflow import FakeProvider
 from image_replicator.analysis import analysis_key, prepare_reference
 from image_replicator.config import Settings
 from image_replicator.inputs import freeze
-from image_replicator.models import AnalysisRecoveryUpdate, GraphState, RunOptions, VisualBatch
-from image_replicator.provider import ProviderFailure
+from image_replicator.models import (
+    AnalysisRecoveryUpdate,
+    GraphState,
+    RunOptions,
+    TextBatch,
+    VisualBatch,
+)
+from image_replicator.provider import LLMHTTPFailure, ProviderFailure
 from image_replicator.recovery import RecoveryRejected
 from image_replicator.routing import WorkspaceRouter
 from image_replicator.server import Service
@@ -387,7 +394,13 @@ def test_non_exhausted_analysis_preserves_remaining_attempts(setup_recovery):
     job = prepare_reference(workflow.root, manifest["jobs"][0])
     key = analysis_key(service.settings, "visual", [job], VisualBatch.model_json_schema())
     service.journal.put(
-        "llm", key, {"attempts": 1, "error": "LLM request or strict output validation failed"}
+        "llm",
+        key,
+        {
+            "attempts": 1,
+            "error": "LLM request or strict output validation failed",
+            "failure_history": [{"attempt": 1, "code": "analysis_schema_validation_failed"}],
+        },
     )
     view = service.preflight(thread)["jobs"][0]["analysis"]["visual"]
     assert view["status"] == "retry_available"
@@ -401,3 +414,1120 @@ def test_non_exhausted_analysis_preserves_remaining_attempts(setup_recovery):
         )
     assert service.journal.get("llm", key)["attempts"] == 1
     assert not provider.analysis and not provider.submissions
+
+
+@pytest.mark.parametrize("status", [404, 429, 503])
+async def test_http_evidence_and_recovery(setup_recovery, status):
+    service, workflow, provider = setup_recovery
+    manifest = freeze(workflow.root, RunOptions())
+    thread = manifest["thread_id"]
+
+    async def fail(body):
+        provider.analysis.append(body)
+        raise LLMHTTPFailure(status, "safe-id")
+
+    provider.analyze = fail
+    await workflow.execute(manifest)
+    job = service.status(thread)["jobs"][0]
+    view = service.preflight(thread)["jobs"][0]["analysis"]["text"]
+    terminal = status == 404
+    for row in (view, job):
+        assert row["http_status"] == status
+        assert row["terminal_http"] is terminal
+        assert row["diagnostic_id"] == "safe-id"
+        assert row["model"] == ("gemini-4-hydrogen" if terminal else "gemini-4-neon")
+        assert row["attempts"] == (1 if terminal else 6)
+    assert not provider.submissions
+    update = AnalysisRecoveryUpdate(image_id=job["image_id"], retry_kinds=["text"])
+    if terminal:
+        with pytest.raises(RecoveryRejected, match="confirmed configuration"):
+            service.recover_analysis(thread, [update], "new")
+    else:
+        assert service.recover_analysis(thread, [update], "new")["provider_requests"] == 0
+
+
+@pytest.mark.parametrize("bad_json", [True, False])
+async def test_last_failure_clears_stale_http(setup_recovery, bad_json):
+    service, workflow, provider = setup_recovery
+    manifest = freeze(workflow.root, RunOptions(concurrency=1))
+
+    async def fail(body):
+        provider.analysis.append(body)
+        if len(provider.analysis) % 6:
+            raise LLMHTTPFailure(503, "obsolete")
+        if bad_json:
+            return "private raw"
+        raise httpx.ConnectError("private raw")
+
+    provider.analyze = fail
+    await workflow.execute(manifest)
+    thread = manifest["thread_id"]
+    for row in (
+        service.status(thread)["jobs"][0],
+        service.preflight(thread)["jobs"][0]["analysis"]["text"],
+    ):
+        assert row["http_status"] is row["diagnostic_id"] is None
+        assert row["error_code"] == (
+            "analysis_json_validation_failed" if bad_json else "analysis_provider_request_failed"
+        )
+        assert "private raw" not in canonical(row)
+
+
+async def test_legacy_analysis_readthrough(setup_recovery):
+    service, workflow, provider = setup_recovery
+    manifest = freeze(workflow.root, RunOptions())
+    thread = manifest["thread_id"]
+    service.journal.put("manifest", thread, manifest)
+    job = prepare_reference(workflow.root, manifest["jobs"][0])
+    iid = job["image_id"]
+    service.journal.put("job_result", result_key(thread, 0), {"generation_status": "blocked"})
+    for kind, contract, record in [
+        ("text", TextBatch, {"attempts": 1, "result": [{"image_id": iid, "texts": []}]}),
+        (
+            "visual",
+            VisualBatch,
+            {
+                "attempts": 6,
+                "failure_code": "analysis_http_failure",
+                "failure_history": [{"attempt": 6, "http_status": 503}],
+            },
+        ),
+    ]:
+        key = analysis_key(
+            service.settings, kind, [job], contract.model_json_schema(), "gemini-3.8-flash"
+        )
+        service.journal.put("llm", key, record)
+    before = dict(service.journal.records("llm"))
+    views = service.preflight(thread)["jobs"][0]["analysis"]
+    assert views["text"]["status"] == "succeeded"
+    assert views["visual"]["http_status"] == 503 and views["visual"]["model"] is None
+    child = service.recover_analysis(
+        thread, [AnalysisRecoveryUpdate(image_id=iid, retry_kinds=["visual"])], "retry"
+    )
+    assert not provider.analysis and not provider.submissions
+    await workflow.execute(service.manifest(child["thread_id"]))
+    assert len(provider.analysis) == len(provider.submissions) == 1
+    assert provider.analysis[0]["response_format"]["json_schema"]["name"] == "visual_batch"
+    assert service.preflight(thread)["jobs"][0]["status"] == "recovery_prepared"
+    assert service.manifest(thread) == manifest
+    for k, v in before.items():
+        assert service.journal.get("llm", k) == v
+
+
+@pytest.mark.parametrize("invalid", [True, False])
+async def test_legacy_attempts_survive_restart(setup_recovery, invalid):
+    service, workflow, provider = setup_recovery
+    manifest = freeze(workflow.root, RunOptions())
+    job = prepare_reference(workflow.root, manifest["jobs"][0])
+    key = analysis_key(
+        service.settings, "text", [job], TextBatch.model_json_schema(), "gemini-3.8-flash"
+    )
+    old = {
+        "attempts": 3,
+        "error": "failed",
+        "failure_history": [{"attempt": 3, "http_status": 503}],
+    }
+    if invalid:
+        old["result"] = []
+    service.journal.put("llm", key, old)
+    state = GraphState(manifest["thread_id"], manifest, [job])
+    restarted = ImageWorkflow(service.settings, service.journal, provider)
+    if invalid:
+        with pytest.raises(ProviderFailure, match="invalid_analysis_cache"):
+            await restarted.describe_text(state)
+        assert not provider.analysis
+    else:
+        await restarted.describe_text(state)
+        assert [b["model"] for b in provider.analysis] == ["gemini-4-neon"]
+        new = analysis_key(service.settings, "text", [job], TextBatch.model_json_schema())
+        saved = service.journal.get("llm", new)
+        assert saved["attempts"] == 4 and "error" not in saved
+    assert service.journal.get("llm", key) == old
+
+
+async def test_ten_text_outages_one_recovery(setup_recovery):
+    service, workflow, provider = setup_recovery
+    for n in range(11, 18):
+        Image.new("RGB", (16, 16), "blue").save(workflow.root / f"references/images_1/{n}.png")
+    parent = freeze(workflow.root, RunOptions(concurrency=3))
+    thread = parent["thread_id"]
+    original = provider.analyze
+
+    async def outage(body):
+        provider.analysis.append(body)
+        raise LLMHTTPFailure(503, "example")
+
+    provider.analyze = outage
+    await workflow.execute(parent)
+    jobs = service.status(thread)["jobs"]
+    assert len(jobs) == 10 and all(
+        j["analysis_kind"] == "text" and j["attempts"] == 6 for j in jobs
+    )
+    assert len(provider.analysis) == 60 and not provider.submissions
+    assert all(
+        b["response_format"]["json_schema"]["name"] == "text_batch" for b in provider.analysis
+    )
+    assert sum(b["model"] == "gemini-4-neon" for b in provider.analysis) == 30
+    update = AnalysisRecoveryUpdate(image_id=jobs[0]["image_id"], retry_kinds=["text"])
+    child = service.recover_analysis(thread, [update], "recover-one")
+    provider.analyze = original
+    await workflow.execute(service.manifest(child["thread_id"]))
+    assert len(provider.analysis) == 62 and len(provider.submissions) == 1
+    assert service.status(thread)["jobs"][1:] == jobs[1:]
+
+
+async def test_legacy_v2_receipts_without_checkpoints(setup_recovery):
+    service, workflow, provider = setup_recovery
+    manifest = freeze(workflow.root, RunOptions())
+    manifest["options"]["image_model"] = "gpt-image-2.5-sunburst"
+    thread = manifest["thread_id"]
+    for i, status in enumerate(["pending", "unknown"]):
+        key = str(i) * 64
+        service.journal.put("run_job", result_key(thread, i), {"key": key})
+        service.journal.put("image", key, {"status": status, "attempts": 1, "task_id": "old"})
+    queries = []
+
+    async def query(task):
+        queries.append(task)
+        return {"status": "SUCCESS", "data": {"data": [{}]}}
+
+    async def download(item, path):
+        path.parent.mkdir(exist_ok=True, parents=True)
+        Image.new("RGB", (1024, 1024), "blue").save(path, format="PNG")
+
+    provider.query = query
+    provider.download = download
+    for _ in range(2):
+        await workflow.execute(manifest)
+        jobs = service.status(thread)["jobs"]
+        assert jobs[0]["generation_status"] == "generated"
+        assert jobs[1]["status"] == "unknown"
+        assert jobs[2]["recovery_action"] == "prepare_unsubmitted_images_with_2_6_and_authorize"
+    assert queries == ["old"] and not provider.analysis and not provider.submissions
+    assert service.manifest(thread) == manifest
+
+
+def old_lineage(service):
+    from image_replicator.storage import digest
+
+    parent = freeze(service.settings.workspace, RunOptions())
+    parent["options"]["image_model"] = "gpt-image-2.5-flare"
+    parent.pop("thread_id")
+    thread = parent["thread_id"] = digest(parent)
+    service.journal.put("manifest", thread, parent)
+    child = copy.deepcopy(parent)
+    child.pop("thread_id")
+    child["parent_thread_id"] = thread
+    child["jobs"] = child["jobs"][:1]
+    child["jobs"][0]["analysis_retry_scopes"] = {"text": "successful-retry"}
+    cid = child["thread_id"] = digest(child)
+    service.journal.put("manifest", cid, child)
+    service.journal.put("analysis_recovery_link", thread + ":0", {"recovery_thread_id": cid})
+    return parent, child
+
+
+def seed_analysis(service, manifest, kind, record, model="gemini-3.8-flash"):
+    job = prepare_reference(service.settings.workspace, manifest["jobs"][0])
+    schema = (VisualBatch if kind == "visual" else TextBatch).model_json_schema()
+    key = analysis_key(service.settings, kind, [job], schema, model)
+    service.journal.put("llm", key, record)
+    return key
+
+
+@pytest.mark.parametrize("exhausted", [True, False])
+@pytest.mark.parametrize("entry", ["root", "child"])
+async def test_migrate_scoped_chain(setup_recovery, exhausted, entry):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    t = parent["thread_id"]
+    iid = child["jobs"][0]["image_id"]
+    failed = {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 503}]}
+    if exhausted:
+        seed_analysis(s, parent, "text", failed)
+    seed_analysis(s, child, "text", {"attempts": 2, "result": [{"image_id": iid, "texts": []}]})
+    seed_analysis(s, child, "visual", failed)
+    before = dict(s.journal.records("llm"))
+    if entry == "child":
+        t = child["thread_id"]
+    s = Service(Settings(w.root, w.root, max_output_tokens=4096, poll_seconds=0))
+    w = ImageWorkflow(s.settings, s.journal, p)
+    no_retry = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    assert s.recover_analysis(t, [no_retry], "unselected")["status"] == "preflight_failed"
+    assert not s.journal.records("migration_link")
+    update = AnalysisRecoveryUpdate(
+        image_id=iid, target_image_model="gpt-image-2.6-flare", retry_kinds=["visual"]
+    )
+    out = s.recover_analysis(t, [update], "move")
+    migrated = s.manifest(out["thread_id"])
+    assert migrated["migration_sources"][iid] == child["thread_id"]
+    assert s.preflight(out["thread_id"])["jobs"][0]["analysis"]["text"]["status"] == "succeeded"
+    assert Service(s.settings).recover_analysis(t, [update], "move")["idempotent"]
+    with pytest.raises(RecoveryRejected, match="different updates"):
+        s.recover_analysis(
+            t, [update.model_copy(update={"target_image_model": "gpt-image-2.6-sunburst"})], "move"
+        )
+    assert not p.analysis and not p.submissions
+    from unittest.mock import AsyncMock
+
+    p.query = AsyncMock(wraps=p.query)
+    p.download = AsyncMock(wraps=p.download)
+    await w.execute(migrated)
+    assert p.query.await_count == p.download.await_count == 1
+    assert [b["response_format"]["json_schema"]["name"] for b in p.analysis] == ["visual_batch"]
+    assert len(p.submissions) == 1
+    assert s.manifest(parent["thread_id"]) == parent and s.manifest(child["thread_id"]) == child
+    assert all(s.journal.get("llm", k) == v for k, v in before.items())
+
+
+@pytest.mark.parametrize("problem", ["cycle", "broken", "workspace", "identity"])
+def test_migration_conflicts(setup_recovery, problem):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    t = parent["thread_id"]
+    cid = child["thread_id"]
+    if problem in {"broken", "cycle"}:
+        s.journal.put(
+            "analysis_recovery_link",
+            cid + ":0",
+            {"recovery_thread_id": t if problem == "cycle" else "0" * 64},
+        )
+    else:
+        for m in [child, parent] if problem == "workspace" else [child]:
+            if problem == "workspace":
+                m["jobs"][0]["path"] = str(w.root.parent / "outside.png")
+            else:
+                m["jobs"][0]["sha256"] = "0" * 64
+            s.journal.put("manifest", m["thread_id"], m)
+    update = AnalysisRecoveryUpdate(
+        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+    )
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(t, [update], "move")
+    assert not s.journal.records("migration_link") and not p.analysis and not p.submissions
+
+
+async def test_migrate_remaining_attempts(setup_recovery):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    seed_analysis(
+        s,
+        child,
+        "text",
+        {"attempts": 3, "failure_history": [{"attempt": 3, "http_status": 503}], "error": "503"},
+    )
+    update = AnalysisRecoveryUpdate(
+        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-sunburst"
+    )
+    out = s.recover_analysis(child["thread_id"], [update], "remaining")
+    await w.execute(s.manifest(out["thread_id"]))
+    assert p.analysis[0]["model"] == "gemini-4-neon"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_preflight_before_first_execution(setup_recovery, changed):
+    s, w, p = setup_recovery
+    m = freeze(w.root, RunOptions())
+    t = m["thread_id"]
+    s.journal.put("manifest", t, m)
+    iid = m["jobs"][0]["image_id"]
+    update = AnalysisRecoveryUpdate(image_id=iid, retry_kinds=["text"])
+    key = seed_analysis(
+        s, m, "text", {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 429}]}
+    )
+    assert s.preflight(t)["jobs"][0]["recovery_action"] == "prepare_analysis_recovery"
+    if changed:
+        s.journal.put("llm", key, {"attempts": 1, "result": [{"image_id": iid, "texts": []}]})
+        with pytest.raises(RecoveryRejected):
+            s.recover_analysis(t, [update], "recover")
+    else:
+        assert not s.recover_analysis(t, [update], "recover")["auto_execute"]
+        assert s.recover_analysis(t, [update], "recover")["idempotent"]
+    assert not s.journal.records("job_result") and not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize("kind", ["text", "visual"])
+@pytest.mark.parametrize("verified", [True, False])
+async def test_unknown_resolution(setup_recovery, kind, verified):
+    s, w, p = setup_recovery
+    m = freeze(w.root, RunOptions())
+    t = m["thread_id"]
+    iid = m["jobs"][0]["image_id"]
+    s.journal.put("manifest", t, m)
+    key = seed_analysis(
+        s,
+        m,
+        kind,
+        {
+            "attempts": 3,
+            "model": "legacy",
+            "error": "private raw",
+            "failure_history": [{"attempt": 2, "http_status": 503}],
+        },
+    )
+    other = "text" if kind == "visual" else "visual"
+    seed_analysis(
+        s,
+        m,
+        other,
+        {
+            "attempts": 1,
+            "result": [
+                {"image_id": iid, **({"texts": []} if other == "text" else {"scene": "fixture"})}
+            ],
+        },
+    )
+    row = s.preflight(t, [iid])["jobs"][0]
+    view = row["analysis"][kind]
+    token = view["attempt_id"]
+    assert row["recovery_action"] == "verify_analysis_outcome" and view["http_status"] is None
+    assert Service(s.settings).status(t)["jobs"][0]["attempt_id"] == token
+    assert "private raw" not in canonical(row)
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(
+            t,
+            [
+                AnalysisRecoveryUpdate(
+                    image_id=iid, retry_kinds=[kind], allow_terminal_http_retry=True
+                )
+            ],
+            "unsafe",
+        )
+    with pytest.raises(ValueError):
+        AnalysisRecoveryUpdate(image_id=iid, retry_kinds=[kind], unknown_attempts={kind: token})
+    params = (
+        {
+            "verified_" + kind: {
+                "image_id": iid,
+                **({"texts": []} if kind == "text" else {"scene": "fixture"}),
+            }
+        }
+        if verified
+        else {"accept_duplicate_charge": True, "retry_kinds": [kind]}
+    )
+    u = AnalysisRecoveryUpdate(image_id=iid, unknown_attempts={kind: token}, **params)
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(t, [u.model_copy(update={"unknown_attempts": {kind: "wrong"}})], "wrong")
+
+    def confirm(_):
+        try:
+            return Service(s.settings).recover_analysis(t, [u], "confirm")["thread_id"]
+        except portalocker.LockException:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        created = set(pool.map(confirm, range(2))) - {None}
+    assert len(created) == 1
+    child = created.pop()
+    assert s.recover_analysis(t, [u], "confirm")["thread_id"] == child
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(t, [u], "repeat")
+    assert not p.analysis and not p.submissions
+    await w.execute(s.manifest(child))
+    assert [b["model"] for b in p.analysis] == ([] if verified else ["gemini-4-neon"])
+    assert len(p.submissions) == 1 and s.journal.get("llm", key)["attempts"] == 3
+
+
+def test_unknown_migration_and_stale_confirmation(setup_recovery):
+    s, w, p = setup_recovery
+    parent, m = old_lineage(s)
+    iid = m["jobs"][0]["image_id"]
+    key = seed_analysis(s, m, "visual", {"attempts": 6})
+    token = s.preflight(m["thread_id"], [iid])["jobs"][0]["analysis"]["visual"]["attempt_id"]
+    u = AnalysisRecoveryUpdate(
+        image_id=iid, target_image_model="gpt-image-2.6-flare", retry_kinds=["visual"]
+    )
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(parent["thread_id"], [u], "move")
+    s.journal.put("llm", key, {"attempts": 6, "result": [{"image_id": iid, "scene": "success"}]})
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(
+            parent["thread_id"],
+            [
+                u.model_copy(
+                    update={"unknown_attempts": {"visual": token}, "accept_duplicate_charge": True}
+                )
+            ],
+            "stale",
+        )
+    assert not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize("kind", ["text", "visual"])
+async def test_graph_restart_unknown_stops_before_following_nodes(setup_recovery, kind):
+    s, w, p = setup_recovery
+    iid = freeze(w.root, RunOptions())["jobs"][0]["image_id"]
+    m = freeze(w.root, RunOptions(selected_image_ids=[iid], review_mode="vision"))
+    t = m["thread_id"]
+    original = p.analyze
+
+    async def interrupt(body):
+        if body["response_format"]["json_schema"]["name"] == kind + "_batch":
+            p.analysis.append(body)
+            raise httpx.ReadTimeout("never expose this")
+        return await original(body)
+
+    p.analyze = interrupt
+    await w.execute(m)
+    expected = 1 if kind == "text" else 2
+    assert len(p.analysis) == expected and not p.submissions
+    token = s.preflight(t)["jobs"][0]["analysis"][kind]["attempt_id"]
+    stamps = {f: f.stat().st_mtime_ns for f in (w.root / ".replicator/prepared-v2").glob("*.png")}
+    assert stamps and Service(s.settings).status(t)["jobs"][0]["attempt_id"] == token
+    assert all(f.stat().st_mtime_ns == stamp for f, stamp in stamps.items())
+    await ImageWorkflow(w.settings, Service(w.settings).journal, p).execute(m)
+    changed = Service(Settings(w.root, w.root, max_output_tokens=4000))
+    assert changed.preflight(t)["jobs"][0]["analysis"][kind]["attempt_id"] == token
+    await ImageWorkflow(changed.settings, changed.journal, p).execute(m)
+    assert s.status(t)["jobs"][0]["recovery_action"] == "verify_analysis_outcome"
+    assert len(p.analysis) == expected and not p.submissions
+
+
+async def test_unknown_sixth_attempt_needs_explicit_reset(setup_recovery):
+    s, w, p = setup_recovery
+    m = freeze(w.root, RunOptions())
+    t = m["thread_id"]
+    s.journal.put("manifest", t, m)
+    iid = m["jobs"][0]["image_id"]
+    seed_analysis(s, m, "text", {"attempts": 6, "model": "old"})
+    seed_analysis(s, m, "visual", {"attempts": 1, "result": [{"image_id": iid, "scene": "scene"}]})
+    token = s.preflight(t)["jobs"][0]["analysis"]["text"]["attempt_id"]
+    update = AnalysisRecoveryUpdate(
+        image_id=iid,
+        retry_kinds=["text"],
+        unknown_attempts={"text": token},
+        accept_duplicate_charge=True,
+    )
+    child = s.recover_analysis(t, [update], "explicit")
+    assert not p.analysis and not p.submissions
+    await w.execute(s.manifest(child["thread_id"]))
+    assert [b["model"] for b in p.analysis] == ["gemini-4-hydrogen"]
+    assert len(p.submissions) == 1
+
+
+async def test_verified_transcription_preserves_replacements(setup_recovery):
+    s, w, p = setup_recovery
+    rule = {"old": "apple", "new": "orange", "source": "fixture"}
+    (w.root / "prompts/images_1.json").write_text(
+        canonical([{"scene": "fixture", "text_replacements": [rule]}] * 3), encoding="utf8"
+    )
+    m = freeze(w.root, RunOptions())
+    t = m["thread_id"]
+    s.journal.put("manifest", t, m)
+    iid = m["jobs"][0]["image_id"]
+    seed_analysis(s, m, "text", {"attempts": 1})
+    token = s.preflight(t)["jobs"][0]["analysis"]["text"]["attempt_id"]
+    block = {
+        "content": "apple",
+        "box": {"x": 1, "y": 2, "width": 120, "height": 40},
+        "css": "color: red",
+    }
+    update = AnalysisRecoveryUpdate(
+        image_id=iid,
+        unknown_attempts={"text": token},
+        verified_text={"image_id": iid, "texts": [block]},
+    )
+    out = s.recover_analysis(t, [update], "reuse")
+    assert out["status"] == "recovery_prepared"
+    assert out["preflight"]["jobs"][0]["analysis"]["text"]["status"] == "succeeded"
+    child = s.manifest(out["thread_id"])
+    assert child["jobs"][0]["delta"] == m["jobs"][0]["delta"]
+    await w.execute(child)
+    assert not p.analysis and len(p.submissions) == 1
+    assert json.loads(p.submissions[0]["prompt"])["replication"]["texts"][0]["content"] == "orange"
+
+
+@pytest.mark.parametrize("fault", ["absent", "wrong", "orphan", "key"])
+def test_direct_child_requires_proven_origin(setup_recovery, fault):
+    from image_replicator.storage import digest
+
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    t = parent["thread_id"]
+    if fault == "orphan":
+        child["parent_thread_id"] = "f" * 64
+        child.pop("thread_id")
+        child["thread_id"] = digest(child)
+        s.journal.put("manifest", child["thread_id"], child)
+    elif fault == "key":
+        s.journal.put(
+            "job_result",
+            child["thread_id"] + ":0",
+            {"analysis_kind": "text", "cache_key": "lost", "phase": "analysis"},
+        )
+    elif fault == "absent":
+        with s.journal.connect() as db:
+            db.execute("DELETE FROM records WHERE kind='analysis_recovery_link'")
+    else:
+        s.journal.put("analysis_recovery_link", t + ":0", {"recovery_thread_id": "f" * 64})
+    u = AnalysisRecoveryUpdate(
+        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+    )
+    before = dict(s.journal.records("manifest"))
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(child["thread_id"], [u], "broken")
+    assert dict(s.journal.records("manifest")) == before
+    assert not s.journal.records("analysis_recovery_request") and not s.journal.records(
+        "migration_link"
+    )
+    assert not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize("dangling", [True, False])
+def test_exhausted_barrier_rechecked(setup_recovery, dangling):
+    s, w, p = setup_recovery
+    m = freeze(w.root, RunOptions())
+    t = m["thread_id"]
+    s.journal.put("manifest", t, m)
+    iid = m["jobs"][0]["image_id"]
+    seed_analysis(
+        s, m, "text", {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 503}]}
+    )
+    assert s.preflight(t, [iid])["jobs"][0]["recovery_action"] == "prepare_analysis_recovery"
+    if dangling:
+        s.journal.put("run_job", t + ":0", {"key": "lost"})
+    else:
+        s.journal.put(
+            "job_result", t + ":0", {"generation_status": "blocked", "phase": "preprocess"}
+        )
+    row = s.preflight(t, [iid])["jobs"][0]
+    assert row["recovery_action"] == (
+        "resume_or_reconcile_original_image_operation"
+        if dangling
+        else "inspect_frozen_inputs_and_preprocess"
+    )
+    with pytest.raises(RecoveryRejected, match=row["error_code"]):
+        s.recover_analysis(t, [AnalysisRecoveryUpdate(image_id=iid, retry_kinds=["text"])], "stale")
+    assert (
+        not s.journal.records("analysis_recovery_request") and not p.analysis and not p.submissions
+    )
+
+
+async def test_parallel_recovery_cannot_bypass_intent(setup_recovery):
+    s, w, p = setup_recovery
+    iid = freeze(w.root, RunOptions())["jobs"][0]["image_id"]
+    m = freeze(w.root, RunOptions(selected_image_ids=[iid]))
+    t = m["thread_id"]
+    s.journal.put("manifest", t, m)
+    seed_analysis(
+        s, m, "text", {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 503}]}
+    )
+    u = AnalysisRecoveryUpdate(image_id=iid, retry_kinds=["text"])
+    child = s.recover_analysis(t, [u], "first")["thread_id"]
+    orig = p.analyze
+
+    async def lose(body):
+        p.analysis.append(body)
+        raise httpx.ReadTimeout("private")
+
+    p.analyze = lose
+    await w.execute(s.manifest(child))
+    token = s.preflight(child)["jobs"][0]["analysis"]["text"]["attempt_id"]
+    parallel = freeze(w.root, RunOptions(selected_image_ids=[iid], concurrency=1))
+    nt = parallel["thread_id"]
+    s.journal.put("manifest", nt, parallel)
+    assert nt != t and s.preflight(nt)["jobs"][0]["analysis"]["text"]["attempt_id"] == token
+    with pytest.raises(RecoveryRejected, match="unknown"):
+        s.recover_analysis(nt, [u], "second")
+    await w.execute(parallel)
+    assert len(p.analysis) == 1 and not p.submissions
+    approved = AnalysisRecoveryUpdate(
+        image_id=iid,
+        retry_kinds=["text"],
+        unknown_attempts={"text": token},
+        accept_duplicate_charge=True,
+    )
+    linked = s.recover_analysis(child, [approved], "approved")["thread_id"]
+    assert s.preflight(nt)["jobs"][0]["recovery_thread_id"] == linked
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(nt, [approved], "duplicate")
+    assert len(p.analysis) == 1 and not p.submissions
+    p.analyze = orig
+    await w.execute(s.manifest(linked))
+    assert len(p.analysis) == 3 and len(p.submissions) == 1
+    await w.execute(parallel)
+    assert len(p.analysis) == 3 and len(p.submissions) == 1
+
+
+async def test_unresolved_batch_uses_one_destination_and_workspace(setup_recovery, tmp_path):
+    from conftest import workspace
+
+    s, w, p = setup_recovery
+    m = freeze(w.root, RunOptions())
+    t = m["thread_id"]
+    s.journal.put("manifest", t, m)
+    ids = [job["image_id"] for job in m["jobs"][:2]]
+    token = "b" * 64
+    record = {
+        "analysis_kind": "text",
+        "attempts": 1,
+        "image_ids": ids,
+        "attempt_id": token,
+        "in_flight": True,
+    }
+    s.journal.put("llm", "a" * 64, record)
+    other = workspace.__wrapped__(tmp_path / "independent")
+    s2 = Service(Settings(other, other))
+    m2 = freeze(other, RunOptions())
+    s2.journal.put("manifest", m2["thread_id"], m2)
+    assert s2.preflight(m2["thread_id"])["jobs"][0]["status"] == "analysis_required"
+    updates = [
+        AnalysisRecoveryUpdate(
+            image_id=iid,
+            verified_text={"image_id": iid, "texts": []},
+            unknown_attempts={"text": token},
+        )
+        for iid in ids
+    ]
+    with pytest.raises(RecoveryRejected, match="batch members"):
+        s.recover_analysis(t, updates[:1], "partial")
+    assert not s.journal.records("analysis_resolution")
+    linked = s.recover_analysis(t, updates, "all")
+    assert s.recover_analysis(t, updates, "all")["idempotent"]
+    assert len(s.journal.records("analysis_resolution")) == 1
+    assert len(s.manifest(linked["thread_id"])["jobs"]) == 2
+    assert not p.analysis and not p.submissions
+
+
+def test_unverifiable_nondefault_legacy_result_blocks_migration(setup_recovery):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    iid = child["jobs"][0]["image_id"]
+    old = Service(Settings(w.root, w.root, max_output_tokens=1234))
+    seed_analysis(old, child, "text", {"attempts": 1, "result": [{"image_id": iid, "texts": []}]})
+    update = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    with pytest.raises(RecoveryRejected, match="historical analysis result contract"):
+        s.recover_analysis(parent["thread_id"], [update], "unknown-key")
+    assert not s.journal.records("migration_link") and not p.analysis and not p.submissions
+
+
+async def test_nondefault_contract_survives_new_limits(setup_recovery):
+    s, w, p = setup_recovery
+    m = freeze(w.root, RunOptions())
+    job = prepare_reference(w.root, m["jobs"][0])
+    state = GraphState(m["thread_id"], m, [job])
+    for cap in [1234, 4096, None]:
+        await ImageWorkflow(
+            Settings(w.root, w.root, max_output_tokens=cap), s.journal, p
+        ).describe_text(state)
+    assert len(p.analysis) == 1 and p.analysis[0]["max_tokens"] == 1234
+    assert (
+        not s.journal.records("analysis_pending")
+        and len(s.journal.records("analysis_contract")) == 1
+    )
+
+
+@pytest.mark.parametrize("kind", ["text", "visual"])
+@pytest.mark.parametrize("entry", [0, 1])
+@pytest.mark.parametrize("members", [False, True])
+async def test_sparse_history_after_cap_change(setup_recovery, kind, entry, members):
+    s, w, p = setup_recovery
+    if kind == "visual":
+        (w.root / "prompts/images_1.json").write_text(json.dumps([{"texts": []}, {}, {}]))
+    parent, child = old_lineage(s)
+    source = child["jobs"][0]
+    iid = source["image_id"]
+    old = Service(Settings(w.root, w.root, max_output_tokens=1234))
+    record = (
+        {"attempts": 1, "model": "gemini-3.8-flash"}
+        if kind == "text"
+        else {
+            "attempts": 6,
+            "model": "gemini-3.7-flash",
+            "error": "LLM HTTP 503",
+            "failure_history": [{"attempt": i, "http_status": 503} for i in range(1, 7)],
+        }
+    )
+    if members and kind == "visual":
+        record.update(analysis_kind=kind, image_ids=[iid])
+    key = seed_analysis(old, child, kind, record)
+    tid = child["thread_id"]
+    original = old.preflight(tid)["jobs"][0]["analysis"][kind]
+    assert original["status"] == ("blocked" if kind == "visual" else "outcome_unknown")
+    target = (parent, child)[entry]["thread_id"]
+    update = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    with pytest.raises(RecoveryRejected, match="historical"):
+        s.recover_analysis(target, [update], "unsafe")
+    assert s.preflight(tid)["jobs"][0]["error_code"] == "unverified_analysis_history"
+    assert s.status(tid)["jobs"][0]["error_code"] == "unverified_analysis_history"
+    assert not s.journal.records("migration_link") and not s.journal.records(
+        "analysis_recovery_request"
+    )
+    await w.execute(child)
+    new = freeze(w.root, RunOptions(selected_image_ids=[iid], review_mode="vision"))
+    await w.execute(new)
+    with pytest.raises(RecoveryRejected, match="historical"):
+        s.recover_analysis(
+            new["thread_id"], [AnalysisRecoveryUpdate(image_id=iid, retry_kinds=[kind])], "parallel"
+        )
+    assert s.journal.get("llm", key) == record and not p.analysis and not p.submissions
+    if kind == "visual":
+        assert old.recover_analysis(target, [update], "no-reset")["status"] == "preflight_failed"
+        update = update.model_copy(update={"retry_kinds": ["visual"]})
+    else:
+        update = update.model_copy(
+            update={
+                "retry_kinds": ["text"],
+                "unknown_attempts": {"text": original["attempt_id"]},
+                "accept_duplicate_charge": True,
+            }
+        )
+    assert old.recover_analysis(target, [update], "confirmed")["auto_execute"] is False
+    assert not p.analysis and not p.submissions
+
+
+def test_sparse_cache_key_scopes_history(setup_recovery):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    old = Service(Settings(w.root, w.root, max_output_tokens=1234))
+    key = seed_analysis(
+        old,
+        child,
+        "visual",
+        {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 503}]},
+    )
+    old.journal.put(
+        "job_result",
+        child["thread_id"] + ":0",
+        {"cache_key": key, "analysis_kind": "visual", "phase": "analysis"},
+    )
+    assert s.preflight(child["thread_id"])["jobs"][0]["error_code"] == "unverified_analysis_history"
+    assert "error_code" not in s.preflight(parent["thread_id"])["jobs"][1]
+    assert old.preflight(child["thread_id"])["jobs"][0]["analysis"]["visual"]["attempts"] == 6
+    assert not p.analysis and not p.submissions
+
+
+def break_destination(s, parent, kind, fault):
+    from image_replicator.storage import digest
+
+    j = s.journal
+    t = parent["thread_id"]
+    child = copy.deepcopy(parent)
+    child.pop("thread_id")
+    child["parent_thread_id"] = "b" * 64 if fault == "reverse" else t
+    child["jobs"] = child["jobs"][:1]
+    job = child["jobs"][0]
+    if fault == "wrong":
+        job["image_id"] = "other"
+    if fault == "outside":
+        job["path"] = str(s.settings.workspace.parent / "elsewhere.png")
+    if kind == "migration_link":
+        child["options"]["image_model"] = "gpt-image-2.6-flare"
+        child["migration_sources"] = {job["image_id"]: t if fault != "source" else "a" * 64}
+    dest = child["thread_id"] = digest(child)
+    if fault != "missing":
+        j.put("manifest", dest, child)
+    j.put(kind, t + ":0", {"recovery_thread_id": dest})
+    if fault == "cycle":
+        j.put("analysis_recovery_link", dest + ":0", {"recovery_thread_id": t})
+    return dest
+
+
+@pytest.mark.parametrize("kind", ["analysis_recovery_link", "migration_link"])
+@pytest.mark.parametrize("fault", ["missing", "reverse", "cycle", "wrong", "outside"])
+def test_bad_destination_is_per_image(setup_recovery, kind, fault):
+    s, w, p = setup_recovery
+    parent, _ = old_lineage(s)
+    t = parent["thread_id"]
+    if kind == "migration_link":
+        with s.journal.connect() as db:
+            db.execute("DELETE FROM records WHERE kind='analysis_recovery_link'")
+    dest = break_destination(s, parent, kind, fault)
+    router = WorkspaceRouter(s.settings)
+    for result in (s.preflight(t), s.status(t)):
+        jobs = router.expose(s, result)["jobs"]
+        assert jobs[0]["error_code"] == "broken_recovery_link" and len(jobs) == 3
+        assert "recovery_run_id" not in jobs[0] and "recovery_thread_id" not in jobs[0]
+        assert jobs[1].get("error_code") != "broken_recovery_link"
+    assert all(v["thread_id"] != dest for _, v in router.registry.records("binding"))
+    assert not p.analysis and not p.submissions
+
+
+def test_destination_disappears_before_expose(setup_recovery):
+    s, _, _ = setup_recovery
+    parent, child = old_lineage(s)
+    report = s.preflight(parent["thread_id"])
+    assert report["jobs"][0]["status"] == "recovery_prepared"
+    with s.journal.connect() as db:
+        db.execute("DELETE FROM records WHERE kind='manifest' AND key=?", (child["thread_id"],))
+    router = WorkspaceRouter(s.settings)
+    jobs = router.expose(s, report)["jobs"]
+    assert len(jobs) == 3 and jobs[0]["error_code"] == "broken_recovery_link"
+    assert len(router.registry.records("binding")) == 1
+
+
+def test_sparse_two_kinds_and_member_evidence(setup_recovery):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    job = child["jobs"][0]
+    for kind in ("text", "visual"):
+        seed_analysis(s, child, kind, {"attempts": 1, "model": "gemini-3.8-flash"})
+    row = s.preflight(child["thread_id"])["jobs"][0]
+    assert len({v["attempt_id"] for v in row["analysis"].values()}) == 2
+    s.journal.put(
+        "llm",
+        "f" * 64,
+        {
+            "attempts": 1,
+            "analysis_kind": "text",
+            "members": [{k: job[k] for k in ("image_id", "source", "sha256")}],
+            "attempt_id": "e" * 64,
+        },
+    )
+    from image_replicator.analysis import pending_attempt
+
+    assert s.preflight(child["thread_id"])["jobs"][0]["error_code"] == "unverified_analysis_history"
+    assert pending_attempt(s.settings, s.journal, "text", [job])["attempt_id"] == "e" * 64
+    assert pending_attempt(s.settings, s.journal, "text", parent["jobs"][1:]) is None
+    assert not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("cap", [1234, None])
+async def test_stage9_frozen_evidence(setup_recovery, verified, cap):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    iid = child["jobs"][0]["image_id"]
+    old = Settings(w.root, w.root, max_output_tokens=1234)
+    data = dict(image_id=iid, texts=[])
+    record = (
+        dict(attempts=1, model="gemini-3.8-flash") if verified else dict(attempts=1, result=[data])
+    )
+    key = seed_analysis(Service(old), child, "text", record)
+    opts = {}
+    if verified:
+        token = Service(old).preflight(child["thread_id"])["jobs"][0]["analysis"]["text"][
+            "attempt_id"
+        ]
+        opts = dict(unknown_attempts={"text": token}, verified_text=data)
+    u = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare", **opts)
+    t = Service(old).recover_analysis(parent["thread_id"], [u], "move")["thread_id"]
+    cfg = Settings(w.root, w.root, max_output_tokens=cap, poll_seconds=0)
+    row = Service(cfg).preflight(t)["jobs"][0]
+    assert row["analysis"]["text"]["status"] == "succeeded"
+    from unittest.mock import AsyncMock
+
+    p.query = AsyncMock(wraps=p.query)
+    p.download = AsyncMock(wraps=p.download)
+    for _ in range(2):
+        result = await ImageWorkflow(cfg, s.journal, p).execute(Service(cfg).manifest(t))
+        assert len(result["artifacts"]) == 1
+    assert p.query.await_count == p.download.await_count == 1 and not s.journal.records("review")
+    assert [a["response_format"]["json_schema"]["name"] for a in p.analysis] == ["visual_batch"]
+    assert len(p.submissions) == 1 and s.journal.get("llm", key) == record
+
+
+@pytest.mark.parametrize("migration", [True, False])
+async def test_stage9_forward_loss(setup_recovery, migration):
+    s, w, p = setup_recovery
+    if migration:
+        _, m = old_lineage(s)
+        opts = dict(target_image_model="gpt-image-2.6-flare")
+    else:
+        m = freeze(w.root, RunOptions())
+        s.journal.put("manifest", m["thread_id"], m)
+        seed_analysis(
+            s, m, "text", dict(attempts=6, failure_history=[dict(attempt=6, http_status=503)])
+        )
+        opts = dict(retry_kinds=["text"])
+    t = m["thread_id"]
+    u = AnalysisRecoveryUpdate(image_id=m["jobs"][0]["image_id"], **opts)
+    prepared = s.recover_analysis(t, [u], "first")
+    target = prepared["thread_id"]
+    assert s.recover_analysis(t, [u], "first")["thread_id"] == target
+    with pytest.raises(RecoveryRejected):
+        s.recover_analysis(t, [u], "different")
+    with s.journal.connect() as db:
+        db.execute(
+            "DELETE FROM records WHERE kind=? AND key=?",
+            ("migration_link" if migration else "analysis_recovery_link", t + ":0"),
+        )
+    router = WorkspaceRouter(s.settings)
+    with pytest.raises(RecoveryRejected, match="broken_recovery_link"):
+        router.expose(s, prepared)
+    assert not router.registry.records("binding")
+    for tid in (t, target):
+        for view in (Service(s.settings).status, s.preflight):
+            assert view(tid)["jobs"][0]["error_code"] == "broken_recovery_link"
+    for rid in ("first", "other"):
+        with pytest.raises(RecoveryRejected, match="broken_recovery_link"):
+            s.recover_analysis(t, [u], rid)
+    assert (await w.execute(s.manifest(target)))["status"] == "blocked"
+    assert (
+        not p.analysis
+        and not p.submissions
+        and len(s.journal.records("analysis_recovery_request")) == 1
+    )
+
+
+def test_stage9_prepare_race_rolls_back(setup_recovery, monkeypatch):
+    from image_replicator import recovery
+
+    s, _, p = setup_recovery
+    _, child = old_lineage(s)
+    t = child["thread_id"]
+    original = recovery.preflight
+
+    def changed(*args):
+        report = original(*args)
+        s.journal.put("run_job", t + ":0", {})
+        return report
+
+    monkeypatch.setattr(recovery, "preflight", changed)
+    u = AnalysisRecoveryUpdate(
+        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+    )
+    with pytest.raises(RecoveryRejected, match="evidence changed"):
+        s.recover_analysis(t, [u], "race")
+    assert len(s.journal.records("manifest")) == 2
+    assert not s.journal.records("analysis_recovery_request") and not s.journal.records(
+        "migration_link"
+    )
+    assert not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize(
+    "receipt,expected",
+    [
+        (None, "analysis_required"),
+        (dict(status="new", attempts=0), "analysis_required"),
+        (dict(status="new", attempts=0, task_id=[], result=False), "missing_image_receipt"),
+        (dict(status="pending", attempts=1, task_id=[]), "missing_image_receipt"),
+        (dict(status="pending", attempts=1, task_id="pending"), "image_operation_exists"),
+        (dict(status="downloaded", attempts=1, task_id="downloaded"), "image_operation_exists"),
+    ],
+)
+def test_stage9_receipt_matrix(setup_recovery, receipt, expected):
+    from image_replicator.postprocessing import recover_postprocessing
+
+    s, _, p = setup_recovery
+    _, child = old_lineage(s)
+    t = child["thread_id"]
+    iid = child["jobs"][0]["image_id"]
+    u = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    if receipt is not None:
+        s.journal.put("run_job", t + ":0", {"key": "f" * 64})
+        s.journal.put("image", "f" * 64, receipt)
+    row = s.preflight(t)["jobs"][0]
+    if expected == "analysis_required":
+        assert row["status"] == "blocked"
+        assert row["recovery_action"] == "prepare_unsubmitted_images_with_2_6_and_authorize"
+        assert row["analysis"]["text"]["status"] == expected
+        assert s.recover_analysis(t, [u], "move")["status"] == "recovery_prepared"
+    else:
+        assert row.get("error_code", row["status"]) == expected
+        with pytest.raises(RecoveryRejected):
+            s.recover_analysis(t, [u], "move")
+        assert not s.journal.records("migration_link")
+        if expected == "missing_image_receipt":
+            for item in (
+                s.status(t)["jobs"][0],
+                recover_postprocessing(s, child, [iid])["jobs"][0],
+            ):
+                for field in (
+                    "error_code",
+                    "conflict_thread_id",
+                    "conflict_index",
+                    "recovery_action",
+                ):
+                    assert item[field] == row[field]
+    assert not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize("shape", ["image_ids", "members", "invalid"])
+async def test_stage10_partial_intent(setup_recovery, shape):
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    job = child["jobs"][0]
+    iid = job["image_id"]
+    old = Service(Settings(w.root, w.root, max_output_tokens=1234))
+    record = dict(attempts=1, model="gemini-3.8-flash", image_ids=[iid])
+    if shape == "members":
+        record.pop("image_ids")
+        record["members"] = [{k: job[k] for k in ("source", "sha256", "image_id")}]
+    elif shape == "invalid":
+        record["analysis_kind"] = "missing"
+    key = seed_analysis(old, child, "text", record)
+    t = child["thread_id"]
+    assert old.preflight(t)["jobs"][0]["error_code"] == "analysis_outcome_unknown"
+    assert s.preflight(t)["jobs"][0]["error_code"] == "unverified_analysis_history"
+    assert s.status(t)["jobs"][0]["error_code"] == "unverified_analysis_history"
+    assert s.preflight(parent["thread_id"])["jobs"][1]["analysis"]["text"]["attempts"] == 0
+    for source in (parent, child):
+        with pytest.raises(RecoveryRejected, match="historical"):
+            s.recover_analysis(
+                source["thread_id"],
+                [AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")],
+                "move",
+            )
+    new = freeze(w.root, RunOptions(selected_image_ids=[iid]))
+    assert (await w.execute(new))["status"] == "blocked"
+    assert not p.analysis and not p.submissions and s.journal.get("llm", key) == record
+
+
+def test_stage10_target_receipt(setup_recovery):
+    s, w, p = setup_recovery
+    parent, m = old_lineage(s)
+    t = m["thread_id"]
+    u = AnalysisRecoveryUpdate(
+        image_id=m["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+    )
+    prepared = s.recover_analysis(t, [u], "move")
+    target = prepared["thread_id"]
+    stale = s.preflight(t)
+    s.journal.put("run_job", target + ":0", {})
+    router = WorkspaceRouter(s.settings)
+    with pytest.raises(RecoveryRejected, match="missing_image_receipt"):
+        router.expose(s, prepared)
+    assert not router.registry.records("binding")
+    for report in [
+        stale,
+        *[
+            view(tid)
+            for tid in [parent["thread_id"], t, target]
+            for view in [s.preflight, s.status]
+        ],
+    ]:
+        row = router.expose(s, report)["jobs"][0]
+        assert row.get("error_code") == "missing_image_receipt" and "recovery_run_id" not in row
+        assert row["conflict_thread_id"] == target and row["conflict_index"] == 0
+    for rid in ("move", "different"):
+        with pytest.raises(RecoveryRejected, match="missing_image_receipt"):
+            Service(s.settings).recover_analysis(t, [u], rid)
+    assert (
+        len(s.journal.records("analysis_recovery_request")) == 1
+        and not p.analysis
+        and not p.submissions
+    )
+
+
+@pytest.mark.parametrize(
+    "attempts,history",
+    [
+        (0, [{"task_id": "old", "result": {"status": "SUCCESS"}}]),
+        (0, [{"task_id": "old", "result": {"status": "FAILURE"}}]),
+        (1, [{"task_id": "old", "result": {"status": "SUCCESS"}}]),
+        (1, [{"task_id": "old", "result": {"status": "FAILURE", "task_id": "other"}}]),
+        (1, False),
+        (1, [None]),
+        (2, [{"task_id": "old", "result": {"status": "FAILURE"}}] * 2),
+    ],
+)
+async def test_stage10_bad_history(setup_recovery, attempts, history):
+    s, w, p = setup_recovery
+    _, m = old_lineage(s)
+    t = m["thread_id"]
+    iid = m["jobs"][0]["image_id"]
+    record = dict(status="new", attempts=attempts, history=history)
+    s.journal.put("run_job", t + ":0", {"key": "a" * 64})
+    s.journal.put("image", "a" * 64, record)
+    assert s.preflight(t)["jobs"][0].get("error_code") == "missing_image_receipt"
+    with pytest.raises(RecoveryRejected, match="missing_image_receipt"):
+        s.recover_analysis(
+            t,
+            [AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")],
+            "bad",
+        )
+    assert (await w.execute(freeze(w.root, RunOptions(selected_image_ids=[iid]))))[
+        "status"
+    ] == "blocked"
+    assert not p.analysis and not p.submissions and s.journal.get("image", "a" * 64) == record

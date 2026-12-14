@@ -134,7 +134,7 @@ LLM 根据元数据忽略填充；绘图提示明确内容区域和文案坐标�
 
 ## 恢复与副作用
 
-LLM 每批主模型 `gemini-3.8-flash` 最多尝试三次，之后备用 `gemini-3.7-flash` 最多三次。
+LLM 每批主模型 `gemini-4-hydrogen` 最多尝试三次，之后备用 `gemini-4-neon` 最多三次。
 无效 JSON、数量/顺序错误、截断均计入尝试次数；次数和成功结果持久化，resume 不重置预算。
 LLM 缓存按实际分析请求确定，仅修改 Agent 增量可复用反推结果。
 HTTP 400/401/403/404/413/415/422 表示需要修正请求或配置，立即阻塞该批次，
@@ -144,18 +144,19 @@ LLM 非 200 响应在 `.replicator/errors/<diagnostic_id>.json` 保存限长的�
 非 JSON 和超大错误正文只保留元数据。工具错误与操作日志引用 diagnostic_id，
 不直接展示上游错误正文。请求 schema 修复会形成新的分析缓存键，旧尝试记录保留。
 
-prepare 的 `options.image_model` 选择系列，默认 `gpt-image-2.5-flare`，也可选
-`gpt-image-2.5-sunburst`。每张图按预处理后实际提交画布的长边 L 自动路由：
+prepare 的 `options.image_model` 选择系列，默认 `gpt-image-2.6-flare`，也可选
+`gpt-image-2.6-sunburst`。每张图按预处理后实际提交画布的长边 L 自动路由：
 L <=1024 使用无后缀版本；1024 < L <=2048 使用 `-2k`；2048 < L <=4096 使用 `-4k`。
+内部档位 gpt-image-2.6-flare-4k 仅在 HTTP 提交时传 gpt-image-2.6-flare 与原 size，分别保留 model 和 request_model。其余五款按完整型号提交，禁止因错误自动换型重发。
 宽、高任一边都计入长边，不根据原图尺寸或恢复后的产物尺寸判断。
-实际提交模型在首次 POST 前写入 SQLite，重试保持该模型，get_run 的 jobs[].model 可查看。
+首次 POST 前写入 SQLite，get_run 的 jobs[].model 为逻辑档位，jobs[].request_model 为实际请求型号。
 已有 task_id、完成产物和未知提交保留原记录，不因新增路由策略重新收费提交；旧版已尝试
 但缺少 model 字段的记录继续使用当时的无后缀模型。
 使用 `/v1/images/generations?async=true`，参考图采用 image 数组的 Data URL；真实多图兼容性
 尚待验证。已接受的任务使用 GET 查询；支持 NOT_START、IN_PROGRESS、SUCCESS、FAILURE。
 成功图像来自供应商结果中的 `data.data` 数组；必须恰好一张，避免静默忽略额外图片。
 
-每个绘图操作总计最多三次 POST 尝试。仅明确未建立连接，或已有任务被明确报告 FAILURE，
+旧 2.5 任务只恢复已有回执与产物，不再发起绘图 POST。新任务每个绘图操作总计最多三次 POST 尝试。仅明确未建立连接，或已有任务被明确报告 FAILURE，
 才自动重试；后者可能再次收费，所有旧 task_id 和失败响应保留在操作日志。
 已知 task_id 的超时/查询失败/下载失败只恢复查询或下载，不能重新提交。
 HTTP 错误、写入或读取超时、成功响应缺 task_id，或进程在“提交中”退出，均属于结果未知，
@@ -208,3 +209,47 @@ Agent指定`design.brand_style.text_color`（六位HEX）时，构造阶段覆�
 通过新修订任务生成并重新验收，不能直接把旧needs_revision结果改成accepted，也不以此触发无限自动重绘。
 现有text_replacements、texts、brand_style与prepare_revision能力即可表达该分支；询问和用户选择由Agent负责，
 服务端继续执行结构、文案和文字主题校验。当前05修订信息已明确，不需要启用未确定文案的回退。
+
+
+## v0.1.8 恢复检查
+
+分析前与绘图提交前均检查同工作区未决回执。出现 conflict_run_id 时先查询该任务的 conflict_index。已有编号沿原任务恢复，未知结果先核对，禁止改大小写、改增量或换系列重试。
+
+
+旧 v2 任务迁移使用 prepare_analysis_recovery，每项 updates 指定相同 target_image_model。仅迁移未提交图，按图跟随既有恢复链并继承末端冻结输入和成功范围。新任务预检已证明耗尽时可直接准备，无需先执行。
+
+## 分析请求发出后失去响应（v0.1.8 ）
+
+1. `get_run` 出现 `analysis_outcome_unknown` 时，保留原 run_id。调用 `preflight_run`，按 `jobs[].image_id` 找到 `analysis.text` 或 `analysis.visual`。记录该项的 `attempt_id`、型号和次数。即使上次有 HTTP 错误，也不能拿它推断这次结果。不要向外发原图、密钥或原始响应。
+2. 让操作者向供应商核对该次分析。调用 `prepare_analysis_recovery` 时沿用原 run_id，固定 request_id，按图提交 updates。将所有未决项的类型和尝试标识放入 `unknown_attempts`。每项只选下列一种处理方式。
+   - 已核实成功时，传 `verified_text`（含原 image_id 与完整 texts）或 `verified_visual`（含原 image_id 与非空 scene）。只接受与该次请求对应的可信结果，不能自行估计。服务校验身份和结构后复用，不再请求该项。
+   - 确认无法取回且操作者明确接受重复收费风险后，才可传 `accept_duplicate_charge=true` 和对应的 `retry_kinds`。示例仅表示单个 update 的结构，两个占位符取自本次预检，不能照抄。
+
+```json
+{
+  "image_id": "<原图标识>",
+  "unknown_attempts": {"visual": "<该图场景尝试标识>"},
+  "accept_duplicate_charge": true,
+  "retry_kinds": ["visual"]
+}
+```
+
+3. 有剩余次数时沿用，前三次主模型，后三次备用。六次已用完才为显式指定项重开有限次数。旧 2.5 v2 迁移还需逐项传相同的 target_image_model，已有子任务先跟随 recovery_run_id 到末端。终态修复确认 `allow_terminal_http_retry` 不能代替风险确认。
+4. 准备只登记一次关联，不联网。并发占锁时等待，原参数和 request_id 重入取原关联。标识过期或状态改变时重新预检。获得执行授权后再对关联任务调用 `execute_run`，原任务及成功图保持不变。
+
+
+v0.1.8 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。
+
+> v0.1.8 在预检、查询、准备、绑定、执行与本地取回前逐图核对关联和回执。准备期间证据变化会撤销本次写入，请重读原任务后离线核对。
+
+**v0.1.8 逐图恢复顺序**
+
+若旧记录只保留部分成员信息，切换令牌上限后可能无法确认分析类型。保留原配置和任务号，先做离线核对。历史绑定丢失时，已记录的任务号仍可能属于其他图。即使状态为 `new`，历史中存在成功、未决或矛盾记录也应暂停。
+
+若父任务提示 `missing_image_receipt`，记录 `conflict_thread_id` 和 `conflict_index`（从 0 开始），用已知的原 `run_id` 查询。可查询不代表可以继续执行。不要把内部线程号当作 `run_id`，也不要换请求号重建任务。向维护者提供错误码和原定位，其他无冲突图片可独立处理。
+
+1. 在原工作区用原 `run_id` 调用 `get_run` 和 `preflight_run`。按 `image_id` 核对原因、原操作和 `recovery_action`。保留已成功图。旧 2.5 未提交图即使显示 `blocked`，也仅在明确提示可迁移时准备 2.6 子任务。
+2. 迁移会保留可核实的原分析证据。切换令牌上限后先离线预检，已成功或核实的文字不重复请求。六次失败不会因换配置自动清零。只有确认要重试的失败项才列入 `retry_kinds`。未决项先核实对应 `attempt_id`，单独确认重复计费风险后才可选择重试。
+3. 即使没有成品，历史任务号仍须与操作键相符。`new` 回执带空任务号或空结果也须暂停。只沿有效 `recovery_run_id` 继续，同参数重入沿用原 `request_id`。父子关联缺失或相互矛盾时停止该图，向维护者报告原任务、图号和错误码。勿补写数据库、直接下载或换号重提。准备不会自动执行，执行前核对授权范围。
+
+> v0.1.8 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。

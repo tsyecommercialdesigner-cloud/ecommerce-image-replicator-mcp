@@ -10,7 +10,7 @@ import portalocker
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 
-from .analysis import prepare_reference
+from .analysis import check_pending, prepare_reference
 from .design import (
     effective_delta,
     generation_inputs,
@@ -23,7 +23,9 @@ from .design import (
 from .inputs import safe_path
 from .models import REFERENCE_POLICY, GraphState
 from .models import ReferenceReviewReport as ReviewReport
-from .provider import ProviderFailure, SubmissionUnknown
+from .provider import LEGACY_PRIMARY, ProviderFailure, SubmissionUnknown
+from .receipts import guard_source, linked_image
+from .recovery import checked_target
 from .storage import atomic_write, canonical, digest, strict_json
 from .workflow import Workflow
 
@@ -89,6 +91,7 @@ class ImageWorkflow(Workflow):
 
     async def analyze_missing(self, state: GraphState):
         # Reject bad per-image copy before spending on scene analysis or drawing.
+        check_pending(self.settings, self.journal, state.prepared[0])
         text = await self.describe_text(state)
         delta = effective_delta(state.manifest["product_context"], state.prepared[0]["delta"])
         resolve_copy(text["text_descriptions"][0]["texts"], delta["text_replacements"] or [])
@@ -132,25 +135,14 @@ class ImageWorkflow(Workflow):
             }
         )
 
-    def guard_unresolved(self, state: GraphState):
-        job = state.prepared[0]
-        operation = self.operation_key(state, 0)
-        for thread_id, manifest in self.journal.records("manifest"):
-            for index, previous in enumerate(manifest["jobs"]):
-                if Path(previous["source"]).as_posix() != Path(job["source"]).as_posix():
-                    continue
-                link = self.journal.get("run_job", result_key(thread_id, index))
-                if not link or link["key"] == operation:
-                    continue
-                receipt = self.journal.get("image", link["key"])
-                if receipt and receipt["status"] in {"unknown", "submitting", "pending", "success"}:
-                    raise SubmissionUnknown(
-                        "An earlier image operation is unresolved; "
-                        "resume/reconcile its original thread before creating another"
-                    )
-
     async def generate_image(self, state: GraphState):
-        self.guard_unresolved(state)
+        guard_source(
+            self.root,
+            self.journal,
+            state.prepared[0]["source"],
+            state.thread_id,
+            self.operation_key(state, 0),
+        )
         return {"generated": [await self.generate_one(state, 0)]}
 
     async def finish(self, state: GraphState):
@@ -194,10 +186,14 @@ class ImageWorkflow(Workflow):
         )
         cache_key = digest(body)
         record = self.journal.get("review", cache_key)
+        if record is None:
+            record = self.journal.get("review", digest({**body, "model": LEGACY_PRIMARY}))
         try:
             if record is None:
                 if self.settings.request_exceeds_limit(len(canonical(body).encode())):
                     raise ValueError("Review request exceeds configured byte limit")
+                guard_source(self.root, self.journal, state.prepared[0]["source"], state.thread_id)
+                self.check_operation(state, 0)
                 # One vision request per artifact/plan; incomplete reviews need manual review.
                 self.journal.put("review", cache_key, {"status": "started", "attempts": 1})
                 raw = await self.provider.analyze(body)
@@ -273,13 +269,12 @@ class ImageWorkflow(Workflow):
                         key = result_key(manifest["thread_id"], index)
                         try:
                             if not self.allow_new_submissions:
-                                link = self.journal.get("run_job", key)
-                                if not link or not self.journal.get("image", link["key"]):
+                                if not linked_image(self.journal, key)[1]:
                                     raise ProviderFailure(
                                         "Historical redesign run is recovery-only; "
                                         "prepare a reference-first run"
                                     )
-                            recovery = self.journal.get("analysis_recovery_link", key)
+                            recovery = checked_target(self.settings, self.journal, manifest, index)
                             if recovery:
                                 return {
                                     **(self.journal.get("job_result", key) or {}),
@@ -288,7 +283,10 @@ class ImageWorkflow(Workflow):
                                     "review_status": "not_ready",
                                 }
                             local_result = self.journal.get("job_result", key) or {}
-                            if local_result.get("postprocess_recovered"):
+                            legacy = manifest["options"]["image_model"].startswith("gpt-image-2.5-")
+                            if local_result.get("postprocess_recovered") or (
+                                legacy and local_result.get("artifact")
+                            ):
                                 artifact = safe_path(self.root, local_result["artifact"])
                                 if (
                                     hashlib.sha256(artifact.read_bytes()).hexdigest()
@@ -298,6 +296,8 @@ class ImageWorkflow(Workflow):
                                 # Local recovery supersedes a pending postprocess checkpoint.
                                 # Preserve subsequent explicit reviews and never replay its graph.
                                 return local_result
+                            if legacy:
+                                return await self.resume_legacy_image(manifest, index, job, key)
                             config = {
                                 "configurable": {
                                     "thread_id": digest(
@@ -307,6 +307,22 @@ class ImageWorkflow(Workflow):
                             }
                             snapshot = await graph.aget_state(config)
                             if not snapshot.values or snapshot.next:
+                                if not local_result.get("artifact"):
+                                    guard_source(
+                                        self.root,
+                                        self.journal,
+                                        job["source"],
+                                        manifest["thread_id"],
+                                    )
+                                    if (
+                                        snapshot.values.get("prepared")
+                                        and linked_image(self.journal, key)[0] is None
+                                    ):
+                                        check_pending(
+                                            self.settings,
+                                            self.journal,
+                                            snapshot.values["prepared"][0],
+                                        )
                                 initial = (
                                     None
                                     if snapshot.values

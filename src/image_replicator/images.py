@@ -31,13 +31,16 @@ class CanvasMismatch(ValueError):
 
 def route_image_model(family: str, canvas: list[int]) -> str:
     """Select the provider variant from the actual padded request canvas."""
-    if family not in {"gpt-image-2.5-flare", "gpt-image-2.5-sunburst"}:
+    if family not in {"gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}:
         raise ValueError("Unknown image model family")
     if len(canvas) != 2 or any(type(edge) is not int or edge <= 0 for edge in canvas):
         raise ValueError("Invalid canvas dimensions")
     length = max(canvas)
     if length > MAX_EDGE:
         raise ValueError("Canvas exceeds the 4k model's 4096px long-edge limit")
+    w, h = canvas
+    if w % 16 or h % 16 or length > 3 * min(canvas) or not MIN_PIXELS <= w * h <= MAX_PIXELS:
+        raise ValueError("Invalid submission canvas alignment, ratio or pixel count")
     suffix = "" if length <= 1024 else "-2k" if length <= 2048 else "-4k"
     return family + suffix
 
@@ -76,7 +79,7 @@ def geometry(width: int, height: int) -> dict:
     }
 
 
-def preprocess(source: Path, destination: Path) -> dict:
+def prepared_png(source: Path) -> tuple[dict, bytes]:
     image = load_image(source).convert("RGB")
     transform = geometry(*image.size)
     resized = image.resize(tuple(transform["resized"]), Image.Resampling.LANCZOS)
@@ -84,7 +87,12 @@ def preprocess(source: Path, destination: Path) -> dict:
     canvas.paste(resized, tuple(transform["crop"][:2]))
     buffer = io.BytesIO()
     canvas.save(buffer, format="PNG")
-    atomic_write(destination, buffer.getvalue())
+    return transform, buffer.getvalue()
+
+
+def preprocess(source: Path, destination: Path) -> dict:
+    transform, data = prepared_png(source)
+    atomic_write(destination, data)
     return transform
 
 

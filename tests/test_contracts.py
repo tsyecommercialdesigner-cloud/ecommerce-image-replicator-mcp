@@ -52,19 +52,20 @@ def test_geometry_constraints(size):
     assert 0 <= x < right <= w and 0 <= y < bottom <= h
 
 
-@pytest.mark.parametrize("family", ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst"])
+@pytest.mark.parametrize("family", ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"])
 @pytest.mark.parametrize(
-    "length,suffix", [(1024, ""), (1025, "-2k"), (2048, "-2k"), (2049, "-4k"), (4096, "-4k")]
+    "length,suffix", [(1024, ""), (1040, "-2k"), (2048, "-2k"), (2064, "-4k"), (4096, "-4k")]
 )
 def test_model_routing_boundaries(family, length, suffix):
-    assert route_image_model(family, [length, 640]) == family + suffix
-    assert route_image_model(family, [640, length]) == family + suffix
+    short = 640 if length <= 1040 else 1920
+    assert route_image_model(family, [length, short]) == family + suffix
+    assert route_image_model(family, [short, length]) == family + suffix
 
 
 def test_preprocess_can_preserve_4096_long_edge():
     assert geometry(4096, 2016)["canvas"] == [4096, 2016]
     with pytest.raises(ValueError, match="4096"):
-        route_image_model("gpt-image-2.5-flare", [4112, 1024])
+        route_image_model("gpt-image-2.6-flare", [4112, 1024])
 
 
 def test_roundtrip_size_format_and_mismatch(tmp_path):
@@ -127,3 +128,26 @@ def test_brief_snapshot_is_stable(workspace):
     (workspace / "brief/product.md").write_text("changed")
     assert frozen["brief"] != "changed"
     assert json.dumps(frozen, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["gpt-image-2.5-flare", "gpt-image-2.6-flare-4k", "gpt-image-2.6-sunburst-2k", "unknown"],
+)
+def test_reject_non_family(name):
+    with pytest.raises(ValueError):
+        RunOptions(image_model=name)
+
+
+@pytest.mark.parametrize(
+    "canvas", [[800, 800], [4096, 2048], [1025, 800], [3072, 800], [4112, 1536]]
+)
+def test_forbidden_canvas(canvas):
+    with pytest.raises(ValueError):
+        route_image_model("gpt-image-2.6-flare", canvas)
+
+
+def test_pixel_boundaries():
+    family = "gpt-image-2.6-sunburst"
+    assert route_image_model(family, [1024, 640]) == family
+    assert route_image_model(family, [3840, 2160]) == family + "-4k"

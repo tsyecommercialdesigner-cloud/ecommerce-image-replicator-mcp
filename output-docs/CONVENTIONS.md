@@ -1,9 +1,15 @@
 # CONVENTIONS.md — 电商竞品图复刻 MCP 使用约定
 
+> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。已发布 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
+>
+> 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
+>
+> 遇到分析 `outcome_unknown` 或 `verify_analysis_outcome` 立即暂停该图。用 `preflight_run` 读取对应图和分析项的 `attempt_id`，请操作者核对。仅凭没有绘图编号不能断定分析免费。禁止改增量、迁移、改用备用模型或手填分析绕过核对。核实结果或明确接受重复收费风险后，按指南逐项准备恢复，执行另需授权。
+
 本文件写给调用 `ecommerce-image-replicator` MCP 的消费端 Agent，不是服务端开发约定。
 **开始工作前完整阅读[消费端使用手册](./docs/guidebook-of-ecommerce-image-replicator-mcp.md)**，尤其是“错误在哪一阶段，就改对应层”和“只恢复分析/文案失败的图片”。
 
-本文和手册适用于已发布v0.1.7，发布目标 `88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3`，共12工具。v0.1.6没有recover_postprocess及代理兼容；v0.1.5还没有分析恢复/预检工具；以当前连接的工具schema和资源策略为准。能力缺失请报告版本差异，不自行改安装/Host配置或反复调用不存在的工具。
+本文和手册适用于 v0.1.8，共12工具。v0.1.6没有recover_postprocess及代理兼容；v0.1.5还没有分析恢复/预检工具；以当前连接的工具schema和资源策略为准。能力缺失请报告版本差异，不自行改安装/Host配置或反复调用不存在的工具。
 
 ## 开始前与费用
 
@@ -39,3 +45,21 @@
 ## 复制到消费项目
 
 将本文件与相邻 `docs/guidebook-of-ecommerce-image-replicator-mcp.md` 一起合并到消费项目根目录；三种约定任选一种，核心正文一致。保留项目已有约定与文件，不能覆盖为MCP服务端的开发流程。仓库docs/为手册维护源，output-docs/docs/为同步交付副本。
+
+>
+**v0.1.8 逐图恢复顺序**
+
+若旧记录只保留部分成员信息，切换令牌上限后可能无法确认分析类型。保留原配置和任务号，先做离线核对。历史绑定丢失时，已记录的任务号仍可能属于其他图。即使状态为 `new`，历史中存在成功、未决或矛盾记录也应暂停。
+
+若父任务提示 `missing_image_receipt`，记录 `conflict_thread_id` 和 `conflict_index`（从 0 开始），用已知的原 `run_id` 查询。可查询不代表可以继续执行。不要把内部线程号当作 `run_id`，也不要换请求号重建任务。向维护者提供错误码和原定位，其他无冲突图片可独立处理。
+
+1. 在原工作区用原 `run_id` 调用 `get_run` 和 `preflight_run`。按 `image_id` 核对原因、原操作和 `recovery_action`。保留已成功图。旧 2.5 未提交图即使显示 `blocked`，也仅在明确提示可迁移时准备 2.6 子任务。
+2. 迁移会保留可核实的原分析证据。切换令牌上限后先离线预检，已成功或核实的文字不重复请求。六次失败不会因换配置自动清零。只有确认要重试的失败项才列入 `retry_kinds`。未决项先核实对应 `attempt_id`，单独确认重复计费风险后才可选择重试。
+3. 即使没有成品，历史任务号仍须与操作键相符。`new` 回执带空任务号或空结果也须暂停。只沿有效 `recovery_run_id` 继续，同参数重入沿用原 `request_id`。父子关联缺失或相互矛盾时停止该图，向维护者报告原任务、图号和错误码。勿补写数据库、直接下载或换号重提。准备不会自动执行，执行前核对授权范围。
+
+> v0.1.8 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
+
+v0.1.8 请按 `preflight_run` 的逐图 `recovery_action` 操作。即使分析已耗尽，出现 `outside_analysis_recovery` 也须先检查原失败阶段，`preprocess` 应核对冻结输入。`missing_image_receipt` 表示回执缺失，须核对原绘图操作。两者都不能用重开分析恢复。
+
+
+v0.1.8 的未决分析保护跨令牌上限、并发、分批与恢复范围生效。遇到 `outcome_unknown` 时按原 `attempt_id` 核对，不得通过改参数重新冻结来重试。若 `attempt_image_ids` 包含多张图，先核对原批次全部成员，在同一次准备中逐图提交核对结果。已有 `recovery_run_id` 时沿该任务查询。只有明确接受重复收费风险才可请求重试，执行仍需另获授权。

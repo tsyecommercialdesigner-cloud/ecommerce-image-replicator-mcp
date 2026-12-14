@@ -1,0 +1,73 @@
+# Python 实践指南
+
+规范性要求见 [主规范](spec.md)。依赖锁定、CI/CD、凭据和测试清理沿用 [工程指南](../engineering-practices/guide.md)，本分类只补充 Python 特有约定。
+
+## 适用范围与版本
+
+仅适用于实际存在的 Python 代码；纯指令 Skill 不需要 Python 环境。默认工具链为 uv + Ruff + Pyright，分别负责环境与依赖、格式与 lint、静态类型检查；测试仍由项目真实测试框架完成。
+显式声明的 Python 版本优先；未显式声明时默认使用 **3.12.14**。实施前核对用户约定、项目元数据、`.python-version`、CI 与部署约束；范围声明不能误当成完全未声明。范围内尚未选定具体解释器时可选兼容的 3.12.14，否则按声明选择并记录。冲突先解决，不静默覆盖或升级现有环境。
+新项目将选定解释器版本写入 `.python-version`，在 `pyproject.toml` 记录真实支持范围，并使 CI、开发与成员安装一致；精确运行时版本与兼容版本范围分别表达。Pyright 的 `pythonVersion` 使用语言版本 `3.12`，不是补丁号 `3.12.14`。已有项目保留有依据的工具链和版本，记录差异、验证方式及适用范围。
+
+## 命名、格式与函数
+
+- 以 PEP 8 为基础，项目内部一致性优先；模块、函数、变量用 snake_case，类用 PascalCase，常量用大写下划线。
+- 新项目由 Ruff 统一格式，默认行宽 88；这是团队选择，不是 Python 强制要求，既有 100 等配置可保留。仅调整格式时不改变公共接口或协议字段。
+- 函数保持单一职责，不机械限制行数。公开接口用 docstring 说明参数、返回值、异常及副作用；注释解释原因，文档风格在项目内统一。
+- 禁止可变默认参数意外共享状态；避免导入时执行网络请求、修改配置或发起业务调用。
+
+## 类型与数据结构
+
+- 公开接口和关键数据边界提供类型标注，新项目 Pyright 默认 strict。已有项目可按路径逐步严格化，明确覆盖范围、遗留问题及迁移计划。
+- 限制 Any 和类型忽略；必要例外注明原因并局限到最小边界，禁止批量排除业务代码以制造通过。第三方缺失类型时优先补充 stub 或适配边界，不能用 cast 冒充运行时验证。
+- 外部 JSON、文件、环境变量和工具参数仍执行运行时校验。类型检查通过不保证外部数据合法。
+- 按用途选择普通类、dataclass、TypedDict 或其他适当结构，不强制依赖 Pydantic。TypedDict 描述字典形状，不自动进行运行时校验。
+
+## 异常、日志和资源
+
+- 捕获能处理的具体异常，转换异常时保留异常链；禁止裸 except 或空 except 静默吞错。边界兜底必须报告失败并保留脱敏诊断。
+- 日志不包含密钥或私有载荷，遵守宿主及脚本的输出通道契约。
+- 文件明确编码（文本默认 UTF-8）和路径基准，优先 pathlib 与上下文管理器；不依赖调用方工作目录定位资源或配置。
+- 仅在有并发或 I/O 需要时采用异步；避免阻塞事件循环。按实际库选择异步接口或受控线程转移，明确超时、取消、任务和资源清理；不要吞掉取消或将其视为外部操作已撤销。
+
+## 配置与实际检查
+
+将 Ruff 和 Pyright 纳入锁定开发工具；检查前先安装开发依赖。Pyright 安装渠道按项目选择并锁定：如采用 Python 分发包装器，须核对其对应上游版本及 Node 运行依赖；编辑器与 CI 使用同一配置和目标环境。不因工具缺失而在检查阶段临时下载未锁定版本。
+以下为新项目采用 uv 管理检查入口时的示例；既有项目使用已验证的等效入口。测试命令须按实际 pytest、unittest 等配置另行填写，不能把占位命令当成已执行。
+
+```powershell
+uv sync --locked
+if ($LASTEXITCODE -ne 0) { throw '开发依赖安装失败。' }
+uv run --no-sync ruff format --check .
+if ($LASTEXITCODE -ne 0) { throw '格式检查失败。' }
+uv run --no-sync ruff check .
+if ($LASTEXITCODE -ne 0) { throw 'Lint 检查失败。' }
+uv run --no-sync pyright
+if ($LASTEXITCODE -ne 0) { throw '类型检查失败。' }
+```
+
+适用的 `pyproject.toml` 片段如下；合并到已有配置，不覆盖其他内容。若存在 `pyrightconfig.json`，明确唯一生效配置，避免双份设置漂移。检查范围覆盖实际源码、脚本及测试，按项目布局声明，不填不存在的目录。
+
+```toml
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.pyright]
+typeCheckingMode = "strict"
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+```
+
+其他显式 Python 版本同步调整 target-version、pythonVersion 和 CI；平台按实际支持范围验证，不把本机 Windows 结果推广为所有平台。分别报告格式、lint、类型、测试及集成检查结果，未执行项明确列出。
+
+## 核对来源
+
+- [PEP 8](https://peps.python.org/pep-0008/)：命名、格式与项目一致性。
+- [Ruff](https://docs.astral.sh/ruff/)：格式及 lint 配置。
+- [Pyright 配置](https://github.com/microsoft/pyright/blob/main/docs/configuration.md)：严格模式、语言版本及环境。
+- [Python 类型规范](https://typing.python.org/en/latest/spec/index.html)：静态类型与运行时行为的边界。
+
+## 本类型集成要求
+
+MCP Python 实现 SHALL 保持协议 stdout 纯净、日志写 stderr，校验 SDK 边界类型并按协议映射错误。 使用适用异步接口或受控隔离，验证错误、取消和资源释放，不把普通日志写入协议通道。

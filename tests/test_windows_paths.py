@@ -174,3 +174,42 @@ def test_existing_extended_root_run_binding_survives_router_restart(workspace):
     assert thread_id == manifest["thread_id"]
     assert recovered.settings.workspace == extended
     assert restarted.bind(recovered, thread_id) == run_id
+
+
+def test_receipt_paths_follow_filesystem(tmp_path):
+    from image_replicator.receipts import same_source
+
+    a = tmp_path / "a.png"
+    b = tmp_path / "A.png"
+    a.write_bytes(b"x")
+    if not b.exists():
+        b.write_bytes(b"x")
+    assert same_source(tmp_path, a.name, b.name) == a.samefile(b)
+    (tmp_path / "other.png").write_bytes(b"x")
+    assert not same_source(tmp_path, a.name, "other.png")
+
+
+@pytest.mark.parametrize(
+    "link", [None, {}, [], {"other": 1}, {"key": {}}, {"key": "lost"}, {"key": "a" * 64}]
+)
+def test_dangling_receipt_is_local_to_workspace_and_source(tmp_path, link):
+    from image_replicator.receipts import conflict
+    from image_replicator.storage import Journal
+
+    for name in ["one", "two"]:
+        root = tmp_path / name
+        root.mkdir()
+        j = Journal(root / "journal.sqlite")
+        for f in ["a.png", "other.png"]:
+            (root / f).write_bytes(b"x")
+        if name == "one":
+            j.put("manifest", "old", {"jobs": [{"source": "a.png"}]})
+            j.put("run_job", "old:0", link)
+            j.put("image", "a" * 64, dict(status="new", attempts=0, task_id=[], result=False))
+            found = conflict(root, j, "a.png", "next")
+            assert found["error_code"] == "missing_image_receipt" and found["conflict_index"] == 0
+            if (root / "A.png").exists():
+                assert conflict(root, j, "A.png", "next") == found
+        else:
+            assert not conflict(root, j, "a.png", "next")
+        assert not conflict(root, j, "other.png", "next")

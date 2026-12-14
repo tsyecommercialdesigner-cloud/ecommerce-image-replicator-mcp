@@ -1,32 +1,16 @@
 # 使用手册
 
-维护者的候选验收、main差异复验和单一手动发布入口见[CI/CD操作说明](docs/CI-CD.md)。这是维护分支的工作流改造，不会重新发布或修改下列v0.1.7标签与附件；成员仍按正式发布版本安装。
+> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。已发布 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
+>
+> 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
+>
+> 遇到分析 `outcome_unknown` 或 `verify_analysis_outcome` 立即暂停该图。用 `preflight_run` 读取对应图和分析项的 `attempt_id`，请操作者核对。仅凭没有绘图编号不能断定分析免费。禁止改增量、迁移、改用备用模型或手填分析绕过核对。核实结果或明确接受重复收费风险后，按指南逐项准备恢复，执行另需授权。
 
-v0.1.7 已于 2026-10-28 19:11（Asia/Shanghai）正式发布，目标 `88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3`。
-提供12工具/1资源/1提示：新增recover_postprocess，下载成功的v2图可沿原run_id纯本地恢复，保留receipt、raw、成功图和显式验收；画布比例偏差不超过1%时补偿并恢复原图精确宽高，明显偏差明确报错。
-默认保留代理并兼容NO_PROXY合法方括号IPv6；--proxy-mode direct显式关闭代理而保留CA环境及TLS校验，不改全局环境，不自动降级直连。
-本地256通过/1项平台跳过，格式/lint/mypy/秘密检查、依赖审计及Windows/Linux PR、合入、标签CI通过。v0.1.6→v0.1.7目标→v0.1.6隔离旧任务保留验证通过，.env字节/ACL、索引、工作区和成功产物保留，pending receipt恢复不重复提交。
-四个下载附件与GitHub摘要、SHA256SUMS及SOURCE_COMMIT一致；源码锁定无开发依赖安装、wheel锁定依赖安装、stdio及两种安装后的尺寸恢复/保留7图/代理兼容检查通过。安装验证的包源下载使用现有代理、GitHub读取按测试子进程选路，不修改用户/Host网络配置。
-真实DSH Desktop 0.2.1-rc.2宿主派生初始化探针：旧安装版复现，修复源码environment/direct通过；无供应商请求，不代表完整Host收费业务验收。原安装/任务未更新，实际恢复须操作者升级并重启当前连接。
-新本地恢复标记不承诺旧版本执行；不混用新旧服务执行同一工作区。密钥、原任务和7张业务成功图未修改，未触发真实收费请求。旧标签及附件不变；标签内文档是候选快照，实际交付说明以main在线手册为准。
+## v0.1.8 发布候选
 
-消费端Agent先阅读[使用指南](docs/guidebook-of-ecommerce-image-replicator-mcp.md)。复制三种入口之一时一并合并相邻docs手册。
+发布前请勿切换生产服务。正式发布后，核对 [Release](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 的 SOURCE_COMMIT、SHA256SUMS 和 [发布说明](docs/releases/v0.1.8.md)。标签内手册为候选快照，发布结果见 main 在线手册。维护流程见 [CI/CD 操作说明](docs/CI-CD.md)。
 
-| 发布核对项 | 实际结果 |
-|---|---|
-| Release | [v0.1.7](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.7) |
-| 标签完整SHA | `88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3` |
-| PR | [#19](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/pull/19)，维护Agent复核，无独立人工审批 |
-| PR Windows/Linux CI | [通过](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/40675705943) |
-| 合入 Windows/Linux CI | [通过](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/40676085290) |
-| 标签 CI/CD | [通过](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/40676440895)，草稿核验后发布 |
-
-| 附件 | SHA256 |
-|---|---|
-| [ecommerce_image_replicator_mcp-0.1.7-py3-none-any.whl](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.7/ecommerce_image_replicator_mcp-0.1.7-py3-none-any.whl) | `5d0c658be2113582f6e8b9f2a2a6e7160adaccbeaffa773dbcfcb22c6233081a` |
-| [ecommerce_image_replicator_mcp-0.1.7.tar.gz](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.7/ecommerce_image_replicator_mcp-0.1.7.tar.gz) | `4b4b31b3c8526644c7e0d0fb10c9423918877e2688a707aad43ddc50c9ad1f64` |
-| [SHA256SUMS](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.7/SHA256SUMS) | `0d400412d0b8c17a79e0785020c45493d8f5f705b40317d9c4b4f098434d2778` |
-| [SOURCE_COMMIT](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.7/SOURCE_COMMIT) | `623604547c73e758625a1582c96d658c8adecddce5945c663077c51a3e42fc20` |
+消费端 Agent 请先阅读[使用指南](docs/guidebook-of-ecommerce-image-replicator-mcp.md)。复制三种入口之一时一并复制相邻 docs 手册。
 
 ## 1. 环境准备
 
@@ -68,7 +52,7 @@ GitHub与PyPI用于下载源码和依赖，供应商域名用于业务请求，�
 
 ## 2. 项目初始化
 
-以下为已发布v0.1.7的固定版本安装流程。
+以下命令用于 v0.1.8 正式发布后的固定版本安装。
 先从仓库Release核对发布状态、Windows CI及附件SOURCE_COMMIT全文；完整SHA必须对应该标签。
 仓库访问需成员自己的GitHub权限，不能把令牌拼入URL。D盘及运行账号须有相应空间与读写权限。
 
@@ -77,9 +61,9 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path 'D:\MCP' -Force | Out-Null
 $ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
 if (Test-Path $ProjectDir) { throw '目录已存在，请使用更新流程。' }
-$ExpectedCommit = '88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3'
+$ExpectedCommit = Read-Host '粘贴 v0.1.8 Release 的 SOURCE_COMMIT 完整 SHA'
 if ($ExpectedCommit -notmatch '^[a-fA-F0-9]{40}$') { throw 'SHA格式不正确，停止安装' }
-git clone --branch v0.1.7 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $ProjectDir
+git clone --branch v0.1.8 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $ProjectDir
 if ($LASTEXITCODE -ne 0) { throw 'clone 失败' }
 $ActualCommit = git -C $ProjectDir rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $ActualCommit -ne $ExpectedCommit) { throw '提交不匹配，停止安装' }
@@ -142,7 +126,7 @@ if ($LASTEXITCODE -ne 0) { throw '升级保留验证失败' }
 另已对v0.1.5→v0.1.6目标→v0.1.5完成旧任务保留验证；维护者可用 `scripts/verify_upgrade.py --candidate v0.1.6 --baseline v0.1.5` 复现，须先获取v0.1.1至v0.1.6标签。
 详细范围见[保留验证记录](docs/UPGRADE-PRESERVATION.md)；不覆盖真实Host跨权限切换及任意未来版本降级。
 
-## 4. 客户端配置（v0.1.7）
+## 4. 客户端配置（v0.1.8）
 
 本节交付 Cherry Studio、Codex、Claude Code / Claude-3p、DSH 四类 Host 的本地 stdio 配置。
 **已发布v0.1.2的模板省略三项预算，旧版仍须配置正值才能生成。v0.1.3已改为opt-in-v1：省略即不限制，无需填写三个数值。**
@@ -533,9 +517,9 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 供应商技术边界、权限/路径/哈希/格式校验、同工作区单执行锁和有限自动重试策略仍生效；不是无限自动收费重试或无条件自动验收。
 完整清单见[运行限制审计](docs/OPERATIONAL-LIMITS.md)。已发布v0.1.2仍遵从旧限制，需升级实际服务才能采用新策略。
 
-### 从 v0.1.6 升级到 v0.1.7
+### 从 v0.1.7 升级到 v0.1.8
 
-先停止所有Host管理的本服务子进程，避免SQLite/WAL备份时仍有写入。记录旧配置，保留原project-root/state-dir、允许根、工作区模式和所有显式配置的限制；v0.1.7无需新增必需参数。
+先停止所有Host管理的本服务子进程，避免SQLite/WAL备份时仍有写入。记录旧配置，保留原project-root/state-dir、允许根、工作区模式和所有显式配置的限制；v0.1.8无需新增必需参数。
 保持现有业务目录不移动，固定模式保留原--workspace；已使用任务模式的继续原配置。此次升级不要求切换工作区模式。
 
 以下在普通PowerShell执行。按实际情况编辑业务目录列表；备份目录不能放进被备份目录。
@@ -545,7 +529,7 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 $ErrorActionPreference = 'Stop'
 $ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
 $DataDirs = @('D:\EcommerceImageReplicator') # 改成实际原目录，可列多个
-$ExpectedCommit = '88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3'
+$ExpectedCommit = Read-Host '粘贴 v0.1.8 Release 的 SOURCE_COMMIT 完整 SHA'
 $ExpectedRepository = 'https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
 $Origin = git -C $ProjectDir remote get-url origin
 if ($LASTEXITCODE -ne 0) { throw '无法读取origin' }
@@ -590,11 +574,11 @@ for ($i=0; $i -lt $DataDirs.Count; $i++) {
 }
 Write-Host "备份位置：$Backup；旧提交：$PreviousCommit"
 
-git -C $ProjectDir fetch origin tag v0.1.7
+git -C $ProjectDir fetch origin tag v0.1.8
 if ($LASTEXITCODE -ne 0) { throw '获取标签失败' }
-$Target = git -C $ProjectDir rev-parse 'v0.1.7^{commit}'
+$Target = git -C $ProjectDir rev-parse 'v0.1.8^{commit}'
 if ($LASTEXITCODE -ne 0 -or $Target -ne $ExpectedCommit) { throw '发布提交不匹配' }
-git -C $ProjectDir switch --detach --no-overwrite-ignore v0.1.7
+git -C $ProjectDir switch --detach --no-overwrite-ignore v0.1.8
 if ($LASTEXITCODE -ne 0) { throw '切换失败，保留数据并停止' }
 uv --directory $ProjectDir sync --locked --no-dev
 if ($LASTEXITCODE -ne 0) { throw '锁定安装失败，不启动' }
@@ -612,9 +596,9 @@ Write-Host '安装及发现检查通过；请合并Host配置并按第8节查询
 备份不进Git。任一步失败不执行后续步骤，不使用reset/clean、删除数据库或重建工作区代替恢复。
 若继续使用固定模式，保留旧 `--workspace` 即可；任务模式已有run_id直接get_run，仅未绑定的旧thread_id需要import_run，不重新prepare旧任务。
 
-### 回滚到已发布 v0.1.6
+### 回滚到已发布 v0.1.7
 
-先停止MCP并保留升级后新增数据及索引。以下仅针对已核验的v0.1.6，不能用于任意历史版本：
+先停止MCP并保留升级后新增数据及索引。以下仅针对已核验的v0.1.7，不能用于任意历史版本：
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -622,13 +606,13 @@ $ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
 $OldWorkspace = 'D:\EcommerceImageReplicator' # 实际原目录，不移动
 $Changes = git -C $ProjectDir status --porcelain
 if ($LASTEXITCODE -ne 0 -or $Changes) { throw '存在本地改动或状态检查失败，停止回滚' }
-git -C $ProjectDir fetch origin tag v0.1.6
+git -C $ProjectDir fetch origin tag v0.1.7
 if ($LASTEXITCODE -ne 0) { throw '获取旧标签失败' }
-$OldCommit = git -C $ProjectDir rev-parse 'v0.1.6^{commit}'
-if ($LASTEXITCODE -ne 0 -or $OldCommit -ne '1459ebd0e4b63de6bc5a75e41458846f7e6dce83') {
+$OldCommit = git -C $ProjectDir rev-parse 'v0.1.7^{commit}'
+if ($LASTEXITCODE -ne 0 -or $OldCommit -ne '88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3') {
     throw '旧标签提交不匹配'
 }
-git -C $ProjectDir switch --detach --no-overwrite-ignore v0.1.6
+git -C $ProjectDir switch --detach --no-overwrite-ignore v0.1.7
 if ($LASTEXITCODE -ne 0) { throw '源码回滚失败' }
 uv --directory $ProjectDir sync --locked --no-dev
 if ($LASTEXITCODE -ne 0) { throw '旧版锁定安装失败' }
@@ -636,9 +620,7 @@ uv --directory $ProjectDir run --no-sync python scripts/smoke.py --project-root 
 if ($LASTEXITCODE -ne 0) { throw '旧版协议检查失败' }
 ```
 
-回滚沿用原v0.1.6启动配置，移除旧版不支持的--proxy-mode参数；v0.1.7无需新增必需启动参数，原模式/参数/凭据/业务目录保持。
-验证仅覆盖升级前已有任务的查询和pending receipt恢复。新本地后处理恢复标记不被旧v0.1.6识别；建立恢复后不在同一工作区混用新旧服务执行，不将新恢复任务交给旧版，也不删除新记录来迁就旧版。
-保留安装/自定义state-dir索引、原工作区.replicator、原输入及artifacts；原run_id继续使用。需要继续处理新恢复状态时升回v0.1.7并重启当前连接。
+回滚仅用于旧版能够识别的任务。保留原配置、密钥、状态目录、两代工作区记录和成功图。不要让 v0.1.7 执行 v0.1.8 的新任务、恢复分支或未决分析。需要处理这些记录时先恢复 v0.1.8，重启当前 MCP 连接并按原 run_id 预检。
 
 ### 启动参数与保留边界
 
@@ -717,7 +699,7 @@ status=blocked。scheduled 只表示已安排执行，不代表生成成功，�
 
 | RunOptions字段 | 类型、默认值与约束 |
 |---|---|
-| image_model | string；默认gpt-image-2.5-flare，或gpt-image-2.5-sunburst |
+| image_model | string；默认gpt-image-2.6-flare，或gpt-image-2.6-sunburst |
 | concurrency | integer/null；新策略默认null，显式正整数；已发布v0.1.2默认2；不同工作区各自使用该并发，不是实例总额度 |
 | selected_image_ids | string数组或null；默认null选全部；提供时至少1项，须来自输入列表 |
 | review_mode | string；manual（默认）或vision；后者可能产生额外LLM费用 |
@@ -747,13 +729,13 @@ status=blocked。scheduled 只表示已安排执行，不代表生成成功，�
 工作区目录必须已存在，可由Agent在获授权的项目目录内准备 references/<group>、products、brief 和可选prompts。
 产品事实写brief/design.json；prompts/<group>.json是按自然顺序的一图一项增量数组；路径/样例见工作流契约。
 先读取replicator://input-contract和prepare_inputs，再调用inspect_inputs确认图片ID。
-下面是prepare_run的完整参数示例，路径换成实际项目；不提供selected_image_ids时选择全部，试样时务必传目标ID数组：
+下面是v0.1.8  prepare_run 的完整参数示例。若仍使用 v0.1.7，请省略 image_model 或传 gpt-image-2.5-flare。路径换成实际项目；不提供selected_image_ids时选择全部，试样时务必传目标ID数组：
 
 ```json
 {
   "workspace": "D:\\EcommerceImageReplicator",
   "options": {
-    "image_model": "gpt-image-2.5-flare",
+    "image_model": "gpt-image-2.6-flare",
     "concurrency": 2,
     "review_mode": "manual",
     "max_visual_revisions": 0
@@ -767,7 +749,7 @@ status=blocked。scheduled 只表示已安排执行，不代表生成成功，�
 Agent 根据 brief/产品图/竞品图，按 inspect_inputs 顺序写 prompts 数组，调用 prepare_run，
 检查 jobs 后调用 execute_run，再轮询 get_run。options.image_model 选择 flare 或 sunburst 系列；
 按预处理后画布长边自动选版本：<=1024 无后缀，1024 < 长边 <=2048 使用 -2k，
-2048 < 长边 <=4096 使用 -4k。实际模型持久化并由 jobs[].model 返回，重试复用。
+2048 < 长边 <=4096 使用 -4k。逻辑档位由 jobs[].model 返回，v0.1.8 实际发送的型号见 jobs[].request_model。
 当前以原始参考图的构图、对象和互动关系为基线；允许产品属性与品牌主题变化。v2 只反推缺失字段，再逐图生成、落盘和对照验收。产品事实和默认要求写入
 brief/design.json；Markdown 仅冻结留档，不再整段加入提示。完整 texts/scene 可以省去两类反推。
 相同冻结输入得到同一 thread_id；修改原文件需重新 prepare。
@@ -838,7 +820,7 @@ artifacts和输入文件。备份前停止服务并包含SQLite WAL文件。索�
 ### Windows并发路径误拒绝：v0.1.4已修复
 
 v0.1.4已修复v0.1.3的Windows并发目录创建期间，普通路径与扩展前缀路径被误判不相容的缺陷。根因和稳定复现见[修复记录](docs/WINDOWS-PATH-FIX.md)。
-升级实际MCP并重启当前连接，复核serverInfo版本为0.1.6及原workspace_mode/allowed_roots/state_directory；沿原run_id先get_run查看逐图状态，再恢复原任务。固定模式继续原thread_id；unknown仍须先核查原供应商task_id，不重提收费请求。
+升级实际MCP并重启当前连接，复核serverInfo版本为0.1.8及原workspace_mode/allowed_roots/state_directory；沿原run_id先get_run查看逐图状态，再恢复原任务。固定模式继续原thread_id；unknown仍须先核查原供应商task_id，不重提收费请求。
 不要重建prepare_run、删除任务索引或覆盖已成功产物。真实越界、链接/junction、设备路径及持续权限拒绝仍须排查，不能作为此缺陷绕过校验。旧标签及附件不变。
 
 ## 10. 常见问题
@@ -897,3 +879,18 @@ v0.1.0在管理员环境首次启动时可能创建仅SYSTEM、Administrators及
 `Cannot initialize workspace journal`也可能是磁盘空间或数据库锁问题，不应一律当作权限错误。保留原文件并检查相应条件。`Workspace directory not found`表示需要先创建业务工作区。
 
 已知展示问题：已发布v0.1.1的MCP serverInfo仍显示0.1.0，发行包及SOURCE_COMMIT为正确的0.1.1版本，Windows权限修复已包含。v0.1.2 已修复版本展示并验证与发行元数据一致；不覆盖v0.1.1附件。
+
+>
+**v0.1.8 逐图恢复顺序**
+
+若旧记录只保留部分成员信息，切换令牌上限后可能无法确认分析类型。保留原配置和任务号，先做离线核对。历史绑定丢失时，已记录的任务号仍可能属于其他图。即使状态为 `new`，历史中存在成功、未决或矛盾记录也应暂停。
+
+若父任务提示 `missing_image_receipt`，记录 `conflict_thread_id` 和 `conflict_index`（从 0 开始），用已知的原 `run_id` 查询。可查询不代表可以继续执行。不要把内部线程号当作 `run_id`，也不要换请求号重建任务。向维护者提供错误码和原定位，其他无冲突图片可独立处理。
+
+1. 在原工作区用原 `run_id` 调用 `get_run` 和 `preflight_run`。按 `image_id` 核对原因、原操作和 `recovery_action`。保留已成功图。旧 2.5 未提交图即使显示 `blocked`，也仅在明确提示可迁移时准备 2.6 子任务。
+2. 迁移会保留可核实的原分析证据。切换令牌上限后先离线预检，已成功或核实的文字不重复请求。六次失败不会因换配置自动清零。只有确认要重试的失败项才列入 `retry_kinds`。未决项先核实对应 `attempt_id`，单独确认重复计费风险后才可选择重试。
+3. 即使没有成品，历史任务号仍须与操作键相符。`new` 回执带空任务号或空结果也须暂停。只沿有效 `recovery_run_id` 继续，同参数重入沿用原 `request_id`。父子关联缺失或相互矛盾时停止该图，向维护者报告原任务、图号和错误码。勿补写数据库、直接下载或换号重提。准备不会自动执行，执行前核对授权范围。
+
+> v0.1.8 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
+
+v0.1.8 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。

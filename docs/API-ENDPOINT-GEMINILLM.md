@@ -1,3 +1,9 @@
+# 当前分析契约
+
+2026-12-14 只读核对 [T8 公开模型目录](https://ai.t8star.org/api/pricing)。 `gemini-4-hydrogen`（主分析及自动复核）和 `gemini-4-neon`（备用分析）均标注识图和 OpenAI 端点 POST /v1/chat/completions。旧 Flash 仍在目录，无法确认已下线。沿用 messages 图文 Data URL、非流式、response_format.json_schema.strict 与 choices[0].message.content。目录未保证严格 JSON、具体额度或当前账号可用性，未发起收费验证。
+
+以下旧型号及请求示例保留为历史资料。
+
 # Models
 - gemini-3.8-flash 支持 [Gemini Official Format, OpenAI Chat Completions (Image analysis)]
 - gemini-3.7-flash 支持 [Gemini Official Format, OpenAI Chat Completions (Image analysis)]
