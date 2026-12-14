@@ -1,0 +1,81 @@
+name: 缺陷报告
+description: 报告安装、升级、MCP 调用、图片生成或任务恢复中的异常。
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有 Issue。每份报告聚焦一个问题，标题写明发生在哪一步、出现了什么异常。无需定位根因、提供补丁或创建 PR。
+
+        **这里是公开页面。** 上传前请遮盖密钥、身份信息、真实路径、任务编号、签名链接和商业素材。不要上传 .env、完整配置或任务数据库。
+        如果提交结果未知，请保留原任务，先用 `get_run` 查询。不要为了复现再次付费执行。
+  - type: dropdown
+    id: stage
+    attributes:
+      label: 首次出现异常的阶段
+      options:
+        - 安装、升级或回滚
+        - 启动、Host 连接或工具发现
+        - 输入检查、工作区或任务准备
+        - 参考图分析、文案或预检
+        - 绘图提交或进度查询
+        - 下载、尺寸处理或成品验收
+        - 任务恢复或修订
+        - 手册或使用指南
+        - 其他或无法判断
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MCP 版本
+      description: 升级问题请写明原版本和目标版本。无法确认时填「未知」。
+      placeholder: "例如 v0.1.7 → v0.1.8"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 填写已知的操作系统、Host 和版本。安装问题可补充终端、Python 和 uv 版本。
+      placeholder: "例如 Windows 11，DSH Web，PowerShell 7，Python 3.12"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 发生前执行了哪些操作？
+      description: 按顺序写出操作或 MCP 工具名。偶发问题只需描述上一次经过，安装问题请说明整段执行还是逐行粘贴。
+      placeholder: |
+        1. 使用任务级工作区准备 3 张参考图。
+        2. 调用 execute_run 后，用 get_run 查询了两次。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      placeholder: "例如能看到每张图的进度或明确的失败原因。"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果与影响
+      description: 记录首次错误、最后状态和影响范围。涉及生成时请说明是否已有成功图、是否已提交或结果未知。请将推测与观察分开。
+      placeholder: "例如返回 scheduled，5 分钟后仍为 prepared，3 张均为 not_submitted，未重试。"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏证据与已尝试的处理（选填）
+      description: 可贴关键日志、错误码、截图或相关 Issue 编号。请用图序号和占位符替代真实标识。
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前确认
+      options:
+        - label: 我已检查正文和附件，仅包含可公开的信息，并已获准公开提交。
+          required: true
