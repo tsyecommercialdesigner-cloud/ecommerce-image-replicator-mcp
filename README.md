@@ -1,6 +1,6 @@
 # ecommerce-image-replicator-mcp
 
-> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。已发布 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
+> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
 >
 > 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
 >
@@ -12,7 +12,7 @@
 
 ## 发布状态
 
-v0.1.8 发布候选。正式发布后按 [使用手册](MANUAL.md) 核对标签和附件。参见[版本说明](docs/releases/v0.1.8.md)和[发布流程](docs/CI-CD.md)。
+[v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 Windows 和 Linux 验收通过，六份附件已核对 SHA-256。详见[安装、升级和附件校验](MANUAL.md)、[版本说明](docs/releases/v0.1.8.md)和[发布流程](docs/CI-CD.md)。
 
 ## 任务级工作区
 
@@ -50,7 +50,7 @@ MCP配置见 [.mcp.json.example](.mcp.json.example)，四类Host完整JSON/TOML/
 Agent先读服务资源和提示，无需强制配置配套Skill、AGENTS.md或CLAUDE.md。
 
 - [发布记录](docs/releases/v0.1.8.md)：目标、CI、附件摘要及安装验证。
-- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7 升级至 v0.1.8及旧任务回滚，保留密钥、原工作区模式、显式限制和状态目录。
+- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7 升级至 v0.1.8 及旧任务回滚，保留密钥、原工作区模式、显式限制和状态目录。
 - [保留验证](docs/UPGRADE-PRESERVATION.md)：Windows隔离验证v0.1.1→v0.1.2→v0.1.1，原文件内容/ACL及任务记录保留，未重复提交。
 - [工作流契约](docs/WORKFLOW.md)与[复刻契约](docs/DESIGN-V2.md)：输入及验收边界。
 - [验证记录](docs/VALIDATION.md)与[开发交接](docs/HANDOFF.md)：验证范围及历史决策。

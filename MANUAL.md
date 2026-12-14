@@ -1,14 +1,29 @@
 # 使用手册
 
-> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。已发布 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
+> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
 >
 > 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
 >
 > 遇到分析 `outcome_unknown` 或 `verify_analysis_outcome` 立即暂停该图。用 `preflight_run` 读取对应图和分析项的 `attempt_id`，请操作者核对。仅凭没有绘图编号不能断定分析免费。禁止改增量、迁移、改用备用模型或手填分析绕过核对。核实结果或明确接受重复收费风险后，按指南逐项准备恢复，执行另需授权。
 
-## v0.1.8 发布候选
+## v0.1.8 正式发布
 
-发布前请勿切换生产服务。正式发布后，核对 [Release](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 的 SOURCE_COMMIT、SHA256SUMS 和 [发布说明](docs/releases/v0.1.8.md)。标签内手册为候选快照，发布结果见 main 在线手册。维护流程见 [CI/CD 操作说明](docs/CI-CD.md)。
+[v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 [版本说明](docs/releases/v0.1.8.md) · [CI/CD 操作说明](docs/CI-CD.md)
+
+[发布 PR #34](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/pull/34) 的 [Windows 和 Linux 完整验收](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49233140729) 通过，包含依赖审计、wheel 和源码包隔离安装及 stdio 检查。[主分支复验](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49233811086)确认文件树一致并复用同一批候选包，[受控发布](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49233984756) 后已下载并核对全部附件。标签中的手册保留发布前快照，以下是实际交付结果。
+
+下载时核对 `SOURCE_COMMIT` 与上述提交一致。先比对 `SHA256SUMS` 自身的摘要，再用清单核对其余五份文件。下表只列发布附件，不含 GitHub 自动生成的源码归档。
+
+| 附件 | SHA-256 |
+| --- | --- |
+| [SHA256SUMS](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/SHA256SUMS) | `6cfd6c60ceb1525c882dc48e6505cfb62791b182b3a791cf752f721042855a97` |
+| [SOURCE_COMMIT](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/SOURCE_COMMIT) | `7d6a2d39f5f9687ad06a9909ef67e9ccdf63eac50871781ee88bb619159c4a4c` |
+| [candidate.json](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/candidate.json) | `60136f7783c805b1b9ffadb2056d0b37a6cfcfa6f2cbc68a5d02551859ef3652` |
+| [confirmation.json](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/confirmation.json) | `cdb92c8b03e3e95a263637b59d09bab9e00397bcec2a9cee192de3eb901a26d2` |
+| [ecommerce_image_replicator_mcp-0.1.8-py3-none-any.whl](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/ecommerce_image_replicator_mcp-0.1.8-py3-none-any.whl) | `f532b8b94286c84ea4caff2ae72e0fc4befc1ef890096752817b486343f884bf` |
+| [ecommerce_image_replicator_mcp-0.1.8.tar.gz](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/ecommerce_image_replicator_mcp-0.1.8.tar.gz) | `f45f2457b5275099b49194409c52d13ff32319067b203503b41c6ab12748836d` |
+
+本机 Windows 已用模拟供应商验证 v0.1.7 升级至本次候选并回滚。旧任务、配置内容和权限保持不变，未决回执可续查且无重复提交。该验证未调用真实模型，未覆盖各宿主的生产环境。
 
 消费端 Agent 请先阅读[使用指南](docs/guidebook-of-ecommerce-image-replicator-mcp.md)。复制三种入口之一时一并复制相邻 docs 手册。
 
@@ -52,7 +67,7 @@ GitHub与PyPI用于下载源码和依赖，供应商域名用于业务请求，�
 
 ## 2. 项目初始化
 
-以下命令用于 v0.1.8 正式发布后的固定版本安装。
+以下命令安装固定版本 v0.1.8。
 先从仓库Release核对发布状态、Windows CI及附件SOURCE_COMMIT全文；完整SHA必须对应该标签。
 仓库访问需成员自己的GitHub权限，不能把令牌拼入URL。D盘及运行账号须有相应空间与读写权限。
 
@@ -61,7 +76,7 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path 'D:\MCP' -Force | Out-Null
 $ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
 if (Test-Path $ProjectDir) { throw '目录已存在，请使用更新流程。' }
-$ExpectedCommit = Read-Host '粘贴 v0.1.8 Release 的 SOURCE_COMMIT 完整 SHA'
+$ExpectedCommit = '4fc5cd50f3100727be0a56031892ee78e17a356b'
 if ($ExpectedCommit -notmatch '^[a-fA-F0-9]{40}$') { throw 'SHA格式不正确，停止安装' }
 git clone --branch v0.1.8 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $ProjectDir
 if ($LASTEXITCODE -ne 0) { throw 'clone 失败' }
@@ -106,7 +121,7 @@ uv --directory 'D:\MCP\ecommerce-image-replicator-mcp' run --no-sync python scri
 if ($LASTEXITCODE -ne 0) { throw '协议发现失败，停止接入Host' }
 ```
 
-任务模式启动无需业务目录；选择业务目录时该目录需已存在。成功输出按实际安装版本报告；正式v0.1.6为11个工具、1个资源、1个提示，v0.1.7为12个工具；失败非零退出。该检查不执行绘图，也不代表具体Host联调通过。
+任务模式启动无需业务目录；选择业务目录时该目录需已存在。成功输出按实际安装版本报告；正式v0.1.6为11个工具、1个资源、1个提示，v0.1.7 和 v0.1.8 均为 12 个工具；失败非零退出。该检查不执行绘图，也不代表具体Host联调通过。
 默认任务模式的smoke不验证真实密钥、工作区写权限或供应商认证；真实密钥在执行/供应商查询入口读取校验。
 
 现有用户可以继续显式指定原业务工作区；默认目录改名不代表自动迁移。不要只切换路径后丢弃原`.replicator`，其中包含任务与供应商恢复记录。
@@ -310,7 +325,7 @@ CLI注册写用户作用域，见4.6；项目作用域使用上面的表手工�
 缺少profile时先按其Host初始化，不能用 `--from-default-profile` 重置用户已有profile。
 临时 `--patch` 只在该次CLI启动生效；持久合并后不要同时再加载相同overlay。
 
-启动后确认没有插件加载/连接错误，Agent应看到 `mcp__ecommerce-image-replicator__inspect_inputs` 等工具（正式v0.1.6共11个，v0.1.7为12个）。
+启动后确认没有插件加载/连接错误，Agent应看到 `mcp__ecommerce-image-replicator__inspect_inputs` 等工具（正式v0.1.6共11个，v0.1.7 和 v0.1.8 均为 12 个）。
 权限预设若禁用工具，应按用户授权范围启用，不能直接开放所有收费工具。
 该版DSH桥接Tools与Resources，但不桥接MCP Prompts；需从资源/手册获取流程，不把缺少提示模板当作MCP断连。
 `--dump-config` 展示合成配置，可能包含其他插件私密字段，只在本机查看，不提交或共享完整输出。
@@ -469,7 +484,7 @@ Cherry Studio与Claude-3p使用本节GUI流程，没有交付虚构的专用CLI�
 模板均已交付，静态解析、参数一致性和CLI注册/配置合成与GUI端到端分别记录。
 本次不改成员真实Host配置、不调用收费API。完成自己的配置后，逐项检查：
 
-1. MCP启动日志无错误；工具可发现（正式v0.1.6为11个，v0.1.7为12个），当前会话已启用该服务。
+1. MCP启动日志无错误；工具可发现（正式v0.1.6为11个，v0.1.7 和 v0.1.8 均为 12 个），当前会话已启用该服务。
 2. 用真实消费项目绝对路径调用inspect_inputs；文件缺失应返回可解释的检查结果。
 3. Resources/Prompts按Host各自能力检查；DSH不支持Prompts，不能要求它显示提示模板。
 4. 后续生成仍按第8节确认输入与预算；不能为测试连接自动提交绘图。
@@ -529,7 +544,7 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 $ErrorActionPreference = 'Stop'
 $ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
 $DataDirs = @('D:\EcommerceImageReplicator') # 改成实际原目录，可列多个
-$ExpectedCommit = Read-Host '粘贴 v0.1.8 Release 的 SOURCE_COMMIT 完整 SHA'
+$ExpectedCommit = '4fc5cd50f3100727be0a56031892ee78e17a356b'
 $ExpectedRepository = 'https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
 $Origin = git -C $ProjectDir remote get-url origin
 if ($LASTEXITCODE -ne 0) { throw '无法读取origin' }
