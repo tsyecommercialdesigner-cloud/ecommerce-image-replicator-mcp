@@ -79,6 +79,20 @@ class Journal:
         finally:
             conn.close()
 
+    @staticmethod
+    def read_object(conn: sqlite3.Connection, kind: str, key: str) -> dict | None:
+        """Reserve None for absent rows. An invalid object must fail structural validation."""
+        row = conn.execute(
+            "SELECT value FROM records WHERE kind=? AND key=?", (kind, key)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            value = strict_json(row[0])
+        except (ValueError, TypeError, RecursionError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
     def get(self, kind: str, key: str):
         with self.connect() as conn:
             row = conn.execute(
@@ -93,6 +107,70 @@ class Journal:
                 "DO UPDATE SET value=excluded.value",
                 (kind, key, canonical(value)),
             )
+
+    def finish_analysis(self, key, record):
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO records VALUES(?,?,?)", ("llm", key, canonical(record))
+            )
+            conn.execute(
+                "DELETE FROM records WHERE kind='analysis_pending' AND key=?",
+                (record["attempt_id"],),
+            )
+
+    def start_analysis(self, key, record, contract, tokens):
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO records VALUES(?,?,?)",
+                [
+                    ("llm", key, canonical(record)),
+                    ("analysis_contract", contract, canonical({"key": key, "tokens": tokens})),
+                    (
+                        "analysis_pending",
+                        record["attempt_id"],
+                        canonical(
+                            {
+                                "cache_key": key,
+                                "attempts": record["attempts"],
+                                "model": record["model"],
+                                "analysis_kind": record["analysis_kind"],
+                                "members": record["members"],
+                                "source_thread": record["source_thread"],
+                                "in_flight": True,
+                            }
+                        ),
+                    ),
+                ],
+            )
+
+    def sparse_history(self):
+        """Only unindexed historical attempts need offline attribution."""
+        with self.connect() as conn:
+            rows = conn.execute("""
+                SELECT key,value FROM records WHERE kind='llm'
+                AND json_extract(value,'$.attempts')>0
+                AND json_type(value,'$.result') IS NULL
+                AND (coalesce(json_extract(value,'$.analysis_kind'),'') NOT IN ('text','visual')
+                     OR (json_type(value,'$.members') IS NULL
+                      AND json_type(value,'$.image_ids') IS NULL)
+                     OR NOT EXISTS (SELECT 1 FROM records AS c
+                         WHERE c.kind='analysis_contract'
+                         AND json_extract(c.value,'$.key')=records.key))
+            """).fetchall()
+        return [(k, json.loads(v)) for k, v in rows]
+
+    def legacy_intents(self, kind):
+        # New attempts are indexed transactionally. Avoid decoding every past transcription.
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT key,value FROM records WHERE kind='llm'
+                AND json_extract(value,'$.analysis_kind')=?
+                AND json_type(value,'$.result') IS NULL
+            """,
+                (kind,),
+            ).fetchall()
+        return [(key, json.loads(value)) for key, value in rows]
 
     def records(self, kind: str):
         with self.connect() as conn:

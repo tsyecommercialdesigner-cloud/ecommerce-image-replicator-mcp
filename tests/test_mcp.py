@@ -161,6 +161,9 @@ async def test_official_mcp_client_stdio_contracts(workspace):
             assert len(resources.resources) == 1
             resource = await client.read_resource("replicator://input-contract")
             contract = json.loads(resource.contents[0].text)
+            image_model = contract["run_options_schema"]["properties"]["image_model"]
+            assert image_model["default"] == "gpt-image-2.6-flare"
+            assert image_model["enum"] == ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
             assert contract["alignment_policy"] == "reference-creative-v1"
             assert contract["proxy_mode"] == "environment"
             assert contract["no_proxy_compatibility"] == "httpx-bracketed-ipv6-v1"
@@ -259,3 +262,320 @@ async def test_official_mcp_client_stdio_contracts(workspace):
             )
             out_of_scope = await client.call_tool("prepare_run", {})
             assert out_of_scope.is_error
+
+
+async def test_stdio_offline_recovery_and_migration_after_restart(workspace):
+    from test_analysis_recovery import old_lineage, seed_analysis
+
+    from image_replicator.config import Settings
+    from image_replicator.inputs import freeze
+    from image_replicator.models import RunOptions
+    from image_replicator.server import Service
+
+    s = Service(Settings(workspace, workspace, max_output_tokens=1234))
+    parent, child = old_lineage(s)
+    seed_analysis(
+        s,
+        child,
+        "text",
+        {"attempts": 1, "result": [{"image_id": child["jobs"][0]["image_id"], "texts": []}]},
+    )
+    current = freeze(workspace, RunOptions())
+    s.journal.put("manifest", current["thread_id"], current)
+    seed_analysis(
+        s,
+        current,
+        "visual",
+        {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 503}]},
+    )
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "image_replicator",
+            "--project-root",
+            str(workspace),
+            "--workspace",
+            str(workspace),
+            "--state-dir",
+            str(workspace),
+        ],
+    )
+    params.args.extend(["--max-output-tokens", "1234"])
+    ids = {}
+    for restart in range(2):
+        if restart:
+            del params.args[-2:]
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+            await client.discover()
+            for m in [current, parent]:
+                t = m["thread_id"]
+                update = {"image_id": m["jobs"][0]["image_id"], "retry_kinds": ["visual"]}
+                if m is parent:
+                    update["target_image_model"] = "gpt-image-2.6-flare"
+                view = await client.call_tool("preflight_run", {"thread_id": t})
+                assert view.structured_content["provider_requests"] == 0
+                out = await client.call_tool(
+                    "prepare_analysis_recovery",
+                    {"thread_id": t, "request_id": "offline", "updates": [update]},
+                )
+                assert not out.is_error, out.content
+                value = out.structured_content
+                assert value["provider_requests"] == 0 and value["auto_execute"] is False
+                if m is parent and not restart:
+                    assert (
+                        value["preflight"]["jobs"][0]["analysis"]["text"]["status"] == "succeeded"
+                    )
+                assert ids.setdefault(t, value["thread_id"]) == value["thread_id"]
+                origin = child if m is parent else m
+                check = await client.call_tool("preflight_run", {"thread_id": origin["thread_id"]})
+                run = check.structured_content["jobs"][0]["recovery_run_id"]
+                assert run == value["run_id"]
+                follow = await client.call_tool("get_run", {"run_id": run})
+                assert follow.structured_content["thread_id"] == value["thread_id"]
+                assert bool(value.get("idempotent")) == bool(restart)
+                if m is parent:
+                    dest = await client.call_tool("preflight_run", {"run_id": run})
+                    assert (
+                        dest.structured_content["jobs"][0]["analysis"]["text"]["status"]
+                        == "succeeded"
+                    )
+                if restart:
+                    key = value["thread_id"] + ":0"
+                    s.journal.put("run_job", key, {})
+                    for tool in ("get_run", "preflight_run"):
+                        check = await client.call_tool(tool, {"thread_id": t})
+                        rows = check.structured_content["jobs"]
+                        assert rows[0]["error_code"] == "missing_image_receipt"
+                        assert rows[0]["conflict_thread_id"] == value["thread_id"]
+                        assert "recovery_run_id" not in rows[0] and len(rows) == 3
+                        assert all(r.get("error_code") != "missing_image_receipt" for r in rows[1:])
+                    bad = await client.call_tool(
+                        "prepare_analysis_recovery",
+                        {"thread_id": t, "request_id": "offline", "updates": [update]},
+                    )
+                    assert bad.is_error and "missing_image_receipt" in str(bad.content)
+                    with s.journal.connect() as db:
+                        db.execute("DELETE FROM records WHERE kind='run_job' AND key=?", (key,))
+                        db.execute(
+                            "DELETE FROM records WHERE kind=? AND key=?",
+                            (
+                                "migration_link" if m is parent else "analysis_recovery_link",
+                                origin["thread_id"] + ":0",
+                            ),
+                        )
+                    for rid in ("offline", "another"):
+                        rejected = await client.call_tool(
+                            "prepare_analysis_recovery",
+                            {"thread_id": t, "request_id": rid, "updates": [update]},
+                        )
+                        assert rejected.is_error and "broken_recovery_link" in str(rejected.content)
+                    broken = await client.call_tool("get_run", {"thread_id": t})
+                    rows = broken.structured_content["jobs"]
+                    assert len(rows) == 3 and rows[0]["error_code"] == "broken_recovery_link"
+                    assert all(r.get("error_code") != "broken_recovery_link" for r in rows[1:])
+                    assert len(s.journal.records("analysis_recovery_request")) == 2
+    assert not s.journal.records("image") and not s.journal.records("job_result")
+
+
+async def test_stdio_recovery_barriers(workspace):
+    from test_analysis_recovery import seed_analysis
+
+    from image_replicator.config import Settings
+    from image_replicator.inputs import freeze
+    from image_replicator.models import RunOptions
+    from image_replicator.server import Service
+
+    s = Service(Settings(workspace, workspace))
+    m = freeze(workspace, RunOptions())
+    t = m["thread_id"]
+    s.journal.put("manifest", t, m)
+    seed_analysis(
+        s, m, "text", {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 503}]}
+    )
+    iid = m["jobs"][0]["image_id"]
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "image_replicator",
+            "--project-root",
+            str(workspace),
+            "--workspace",
+            str(workspace),
+            "--state-dir",
+            str(workspace),
+        ],
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.discover()
+        for kind, data, code in [
+            ("job_result", {"phase": "preprocess"}, "outside_analysis_recovery"),
+            ("run_job", {"key": "lost"}, "missing_image_receipt"),
+        ]:
+            s.journal.put(kind, t + ":0", data)
+            out = await client.call_tool("preflight_run", {"thread_id": t, "image_ids": [iid]})
+            assert out.structured_content["jobs"][0]["error_code"] == code
+            err = await client.call_tool(
+                "prepare_analysis_recovery",
+                {
+                    "thread_id": t,
+                    "updates": [{"image_id": iid, "retry_kinds": ["text"]}],
+                    "request_id": "reject",
+                },
+            )
+            assert err.is_error and code in str(err.content)
+    assert not s.journal.records("analysis_recovery_request")
+
+
+async def test_stdio_legacy_pending_across_token_change(workspace):
+    from image_replicator.config import Settings
+    from image_replicator.inputs import freeze
+    from image_replicator.models import RunOptions
+    from image_replicator.server import Service
+
+    s = Service(Settings(workspace, workspace))
+    m = freeze(workspace, RunOptions())
+    t = m["thread_id"]
+    iid = m["jobs"][0]["image_id"]
+    s.journal.put("manifest", t, m)
+    s.journal.put(
+        "llm",
+        "a" * 64,
+        {
+            "attempts": 1,
+            "analysis_kind": "visual",
+            "image_ids": [iid],
+            "in_flight": True,
+            "attempt_id": "b" * 64,
+        },
+    )
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "image_replicator",
+            "--project-root",
+            str(workspace),
+            "--workspace",
+            str(workspace),
+            "--state-dir",
+            str(workspace),
+            "--max-output-tokens",
+            "4000",
+        ],
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.discover()
+        out = await client.call_tool("preflight_run", {"thread_id": t})
+        jobs = out.structured_content["jobs"]
+        assert jobs[0]["analysis"]["visual"]["attempt_id"] == "b" * 64
+        assert jobs[0]["recovery_action"] == "verify_analysis_outcome"
+        assert jobs[1]["status"] == "analysis_required"
+        assert not s.journal.records("image")
+
+
+def recovery_stdio(workspace):
+    return StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "image_replicator",
+            "--project-root",
+            str(workspace),
+            "--workspace",
+            str(workspace),
+            "--state-dir",
+            str(workspace),
+        ],
+    )
+
+
+async def test_stdio_sparse_history(workspace):
+    from test_analysis_recovery import old_lineage, seed_analysis
+
+    from image_replicator.config import Settings
+    from image_replicator.server import Service
+
+    old = Service(Settings(workspace, workspace, max_output_tokens=1234))
+    _, child = old_lineage(old)
+    t = child["thread_id"]
+    iid = child["jobs"][0]["image_id"]
+    async with (
+        stdio_client(recovery_stdio(workspace)) as (read, write),
+        ClientSession(read, write) as client,
+    ):
+        await client.discover()
+        for kind, record in [
+            ("text", {"attempts": 1, "model": "gemini-3.8-flash"}),
+            ("visual", {"attempts": 6, "failure_history": [{"attempt": 6, "http_status": 503}]}),
+        ]:
+            if kind == "visual":
+                record.update(analysis_kind=kind, image_ids=[iid])
+            key = seed_analysis(old, child, kind, record)
+            out = await client.call_tool("preflight_run", {"thread_id": t})
+            assert out.structured_content["jobs"][0]["error_code"] == "unverified_analysis_history"
+            refused = await client.call_tool(
+                "prepare_analysis_recovery",
+                {
+                    "thread_id": t,
+                    "updates": [{"image_id": iid, "target_image_model": "gpt-image-2.6-flare"}],
+                    "request_id": "blocked",
+                },
+            )
+            assert refused.is_error and "historical" in str(refused.content)
+            with old.journal.connect() as conn:
+                conn.execute("DELETE FROM records WHERE kind='llm' AND key=?", (key,))
+    assert not old.journal.records("migration_link")
+
+
+async def test_stdio_broken_destinations(workspace):
+    from test_analysis_recovery import break_destination, old_lineage
+
+    from image_replicator.config import Settings
+    from image_replicator.routing import WorkspaceRouter
+    from image_replicator.server import Service
+
+    s = Service(Settings(workspace, workspace))
+    parent, _ = old_lineage(s)
+    tid = parent["thread_id"]
+    async with (
+        stdio_client(recovery_stdio(workspace)) as (read, write),
+        ClientSession(read, write) as client,
+    ):
+        await client.discover()
+        for kind in ("analysis_recovery_link", "migration_link"):
+            with s.journal.connect() as conn:
+                conn.execute("DELETE FROM records WHERE kind='analysis_recovery_link'")
+            for fault in ["forward", "missing", "wrong", "outside", "cycle", "reverse"] + (
+                ["source"] if kind == "migration_link" else []
+            ):
+                break_destination(s, parent, kind, fault)
+                if fault == "forward":
+                    with s.journal.connect() as db:
+                        db.execute("DELETE FROM records WHERE kind=? AND key=?", (kind, tid + ":0"))
+                for tool in ("preflight_run", "get_run"):
+                    result = await client.call_tool(tool, {"thread_id": tid})
+                    assert not result.is_error, result.content
+                    rows = result.structured_content["jobs"]
+                    assert len(rows) == 3 and rows[0]["error_code"] == "broken_recovery_link"
+                    assert "recovery_run_id" not in rows[0] and "recovery_thread_id" not in rows[0]
+                    assert rows[1].get("error_code") != "broken_recovery_link"
+                reject = await client.call_tool(
+                    "prepare_analysis_recovery",
+                    {
+                        "thread_id": tid,
+                        "request_id": "broken",
+                        "updates": [
+                            {
+                                "image_id": parent["jobs"][0]["image_id"],
+                                "target_image_model": "gpt-image-2.6-flare",
+                            }
+                        ],
+                    },
+                )
+                assert reject.is_error and not s.journal.records("analysis_recovery_request")
+    assert not s.journal.records("image") and not s.journal.records("llm")
+    assert {r["thread_id"] for _, r in WorkspaceRouter(s.settings).registry.records("binding")} == {
+        tid
+    }

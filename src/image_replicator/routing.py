@@ -9,6 +9,7 @@ from threading import RLock
 
 from .config import Settings
 from .inputs import comparable_path, safe_path
+from .recovery import BROKEN, RecoveryRejected, checked_target
 from .runtime import StartupError, open_journal
 from .storage import Journal, canonical, digest
 
@@ -117,20 +118,56 @@ class WorkspaceRouter:
     def expose(self, service, result: dict) -> dict:
         thread_id = result["thread_id"]
         result = dict(result)
+        if result.get("status") == "recovery_prepared":
+            # Preparation releases the workspace lock before MCP registration.
+            try:
+                target = service.manifest(thread_id)
+                for index in range(len(target["jobs"])):
+                    gate = checked_target(service.settings, service.journal, target, index)
+                    if gate.get("error_code"):
+                        raise RecoveryRejected(gate["error_code"] + ": inspect original recovery")
+            except RecoveryRejected:
+                raise
+            except (KeyError, ValueError, TypeError, OSError):
+                raise RecoveryRejected("broken_recovery_link: inspect original recovery") from None
         if result.get("parent_thread_id"):
-            result["parent_run_id"] = self.bind(service, result["parent_thread_id"])
+            try:
+                result["parent_run_id"] = self.bind(service, result["parent_thread_id"])
+            except (TypeError, ValueError, OSError):
+                result.pop("parent_thread_id", None)
+                result["parent_error_code"] = "broken_recovery_link"
         if "jobs" in result:
-            result["jobs"] = [
-                {
-                    **job,
-                    **(
-                        {"recovery_run_id": self.bind(service, job["recovery_thread_id"])}
-                        if job.get("recovery_thread_id")
-                        else {}
-                    ),
-                }
-                for job in result["jobs"]
-            ]
+            jobs = []
+            for original in result["jobs"]:
+                job = dict(original)
+                expected = job.pop("recovery_thread_id", None)
+                if expected:
+                    try:
+                        manifest = service.manifest(thread_id)
+                        verified = checked_target(
+                            service.settings, service.journal, manifest, job["index"], expected
+                        )
+                        if verified.get("error_code"):
+                            job.update(verified)
+                            job.pop("analysis", None)
+                        elif verified.get("recovery_thread_id") != expected:
+                            raise ValueError("Changed target")
+                        else:
+                            job["recovery_run_id"] = self.bind(service, expected)
+                            job.update(verified)
+                    except (KeyError, TypeError, ValueError, OSError):
+                        job.update(BROKEN)
+                        job.pop("analysis", None)
+                if job.get("conflict_thread_id"):
+                    # Keep the original location for diagnostics without registering a
+                    # damaged recovery destination as a new executable task.
+                    if (
+                        job.get("error_code") != "missing_image_receipt"
+                        or job["conflict_thread_id"] == thread_id
+                    ):
+                        job["conflict_run_id"] = self.bind(service, job["conflict_thread_id"])
+                jobs.append(job)
+            result["jobs"] = jobs
         return {
             **result,
             "run_id": self.bind(service, thread_id),

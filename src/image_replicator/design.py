@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from .models import REFERENCE_POLICY, Delta, ProductContext, ReferenceReviewReport
-from .provider import data_url, gemini_response_schema
+from .provider import PRIMARY_MODEL, data_url, gemini_response_schema
 from .storage import canonical, digest
 
 
@@ -332,7 +332,7 @@ def review_body(
         raise ValueError("Frozen reference changed; review rejected")
     schema = ReferenceReviewReport.model_json_schema()
     return {
-        "model": "gemini-3.8-flash",
+        "model": PRIMARY_MODEL,
         "stream": False,
         **({"max_tokens": max_tokens} if max_tokens is not None else {}),
         "messages": [

@@ -247,6 +247,7 @@ async def test_vision_review_and_cached_resume(setup_v2, verdict, expected):
 
     async def analyze(body):
         provider.analysis.append(body)
+        assert body["model"] == "gemini-4-hydrogen"
         request = json.loads(body["messages"][1]["content"][0]["text"])
         return canonical(
             {
@@ -326,6 +327,7 @@ async def test_selected_revision_preserves_original_and_enforces_lineage_budget(
     child = service.revision(manifest["thread_id"], updates)
     assert service.revision(manifest["thread_id"], updates)["thread_id"] == child["thread_id"]
     assert len(child["jobs"]) == 1
+    assert service.preflight(manifest["thread_id"])["jobs"][1]["status"] == "generated_preserved"
     await workflow.execute(service.manifest(child["thread_id"]))
     assert len(provider.submissions) == 4
     for p, sha in hashes.items():
@@ -938,3 +940,194 @@ def test_brand_text_color_resolves_reference_css_and_is_validated(css):
     plan["texts"][0]["css"] = "color: #375b33;"
     with pytest.raises(ValueError, match="brand text color"):
         generation_prompt(plan, {})
+
+
+@pytest.mark.parametrize("completed", [True, False])
+async def test_legacy_review_does_not_repeat(setup_v2, monkeypatch, completed):
+    from image_replicator.models import GraphState
+
+    service, workflow, provider = setup_v2
+    manifest = freeze(workflow.root, RunOptions())
+    await workflow.execute(manifest)
+    thread = manifest["thread_id"]
+    manifest["options"]["review_mode"] = "vision"
+    old = {"status": "started", "attempts": 1}
+    if completed:
+        old.update(status="reviewed", report=make_report(service, manifest).model_dump())
+    monkeypatch.setattr(
+        "image_replicator.workflow_v2.review_body", lambda *args: {"model": "gemini-4-hydrogen"}
+    )
+    service.journal.put("review", digest({"model": "gemini-3.8-flash"}), old)
+    job = manifest["jobs"][0]
+    plan = service.design(thread, job["image_id"])["plan"]
+    await workflow.review(GraphState(thread, manifest, [{**job, "run_index": 0}], designs=[plan]))
+    assert not provider.analysis
+    result = service.status(thread)["jobs"][0]
+    assert result["review_status"] == ("accepted" if completed else "review_required")
+
+
+@pytest.mark.parametrize(
+    "status", ["pending", "unknown", "submitting", "success", None, "broken_new"]
+)
+async def test_receipt_before_analysis(setup_v2, status):
+    service, w, p = setup_v2
+    write_deltas(w.root, [{}] * 3)
+    m = freeze(w.root, RunOptions())
+    old = copy.deepcopy(m)
+    old["options"]["image_model"] = "gpt-image-2.5-flare"
+    old["thread_id"] = "a" * 64
+    for i in range(3):
+        key = str(i) * 64
+        service.journal.put("run_job", f"{old['thread_id']}:{i}", {"key": key})
+        if status == "broken_new":
+            service.journal.put(
+                "image", key, dict(status="new", attempts=0, task_id=[], result=False)
+            )
+        elif status:
+            service.journal.put(
+                "image", key, {"status": status, "attempts": 1, "task_id": f"task{i}"}
+            )
+    service.journal.put("manifest", old["thread_id"], old)
+    if __import__("os").name == "nt":
+        path = w.root / "references/images_1/1.png"
+        path.rename(path.with_suffix(".PNG"))
+    m = freeze(w.root, RunOptions(review_mode="vision"))
+    for _ in range(2):
+        assert (await ImageWorkflow(w.settings, w.journal, p).execute(m))["status"] == "blocked"
+    assert service.preflight(m["thread_id"])["jobs"][0]["conflict_thread_id"] == old["thread_id"]
+    assert not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize("missing", [True, False, None])
+async def test_conflict_inserted_after_analysis(setup_v2, monkeypatch, missing):
+    service, w, p = setup_v2
+    m = freeze(w.root, RunOptions(concurrency=1))
+    original = w.compose
+
+    async def inject(state):
+        result = await original(state)
+        w.journal.put("manifest", "b" * 64, m)
+        w.journal.put("run_job", "b" * 64 + ":0", {} if missing is None else {"key": "old"})
+        if not missing:
+            w.journal.put("image", "old", {"status": "unknown"})
+        return result
+
+    monkeypatch.setattr(w, "compose", inject)
+    await w.execute(m)
+    assert len(p.submissions) == 2
+    assert service.status(m["thread_id"])["jobs"][0]["conflict_index"] == 0
+
+
+@pytest.mark.parametrize("missing", [True, False, None, "broken_new"])
+async def test_checkpoint_stops_before_new_analysis_on_receipt_conflict(
+    setup_v2, monkeypatch, missing
+):
+    service, w, p = setup_v2
+    write_deltas(w.root, [{}] * 3)
+    iid = freeze(w.root, RunOptions())["jobs"][0]["image_id"]
+    m = freeze(w.root, RunOptions(selected_image_ids=[iid], review_mode="vision"))
+
+    async def interrupt(state):
+        raise ValueError("interrupted after preprocess")
+
+    monkeypatch.setattr(w, "analyze_missing", interrupt)
+    assert (await w.execute(m))["status"] == "blocked"
+    old = copy.deepcopy(m)
+    old["options"]["image_model"] = "gpt-image-2.5-flare"
+    old["thread_id"] = "d" * 64
+    w.journal.put("manifest", old["thread_id"], old)
+    w.journal.put("run_job", old["thread_id"] + ":0", {} if missing is None else {"key": "old"})
+    if missing == "broken_new":
+        w.journal.put("run_job", old["thread_id"] + ":0", {"key": "f" * 64})
+        w.journal.put("image", "f" * 64, dict(status="new", attempts=0, task_id=[], result=False))
+    elif not missing:
+        w.journal.put("image", "old", {"status": "submitting", "attempts": 1})
+    assert (await ImageWorkflow(w.settings, service.journal, p).execute(m))["status"] == "blocked"
+    assert service.status(m["thread_id"])["jobs"][0]["conflict_thread_id"] == old["thread_id"]
+    assert not p.analysis and not p.submissions
+
+
+@pytest.mark.parametrize(
+    "link,receipt",
+    [
+        ({}, None),
+        (None, None),
+        ({"oops": 1}, None),
+        ({"key": []}, None),
+        ({"key": "bad"}, {"status": "new", "attempts": 0}),
+        ({"key": "f" * 64}, {"status": "pending", "attempts": 1}),
+        ({"key": "f" * 64}, []),
+        ({"key": "f" * 64}, {"status": "new", "attempts": -1}),
+        ("malformed", None),
+        *(
+            ({"key": "f" * 64}, dict(status="new", attempts=0, **extra))
+            for extra in [
+                {"task_id": []},
+                {"result": False},
+                {"task_id": [], "result": False},
+                {"task_id": None},
+                {"result": {}},
+            ]
+        ),
+    ],
+)
+async def test_broken_binding_survives_restart(setup_v2, link, receipt):
+    service, w, p = setup_v2
+    write_deltas(w.root, [{}] * 3)
+    iid = freeze(w.root, RunOptions())["jobs"][0]["image_id"]
+    m = freeze(w.root, RunOptions(selected_image_ids=[iid], review_mode="vision"))
+    tid = m["thread_id"]
+    j = w.journal
+    j.put("manifest", tid, m)
+    key = tid + ":0"
+    j.put("run_job", key, link)
+    if receipt is not None:
+        j.put("image", link["key"], receipt)
+
+    def raw():
+        with j.connect() as db:
+            if link == "malformed":
+                db.execute("UPDATE records SET value='{' WHERE kind='run_job'")
+            return db.execute("SELECT value FROM records WHERE kind='run_job'").fetchall()
+
+    before = raw()
+    for _ in range(2):
+        assert service.preflight(tid)["jobs"][0]["error_code"] == "missing_image_receipt"
+        assert (await ImageWorkflow(w.settings, j, p).execute(m))["status"] == "blocked"
+        assert service.status(tid)["jobs"][0]["conflict_thread_id"] == tid
+        with j.connect() as db:
+            assert db.execute("SELECT value FROM records WHERE kind='run_job'").fetchall() == before
+        assert not p.analysis and not p.submissions and not j.records("review")
+
+
+@pytest.mark.parametrize("damage", ["link", "receipt", "history"])
+async def test_corruption_at_intent_write(setup_v2, monkeypatch, damage):
+    from image_replicator import workflow
+
+    s, w, p = setup_v2
+    write_deltas(w.root, [{}] * 3)
+    iid = freeze(w.root, RunOptions())["jobs"][0]["image_id"]
+    m = freeze(w.root, RunOptions(selected_image_ids=[iid]))
+    save = workflow.save_intent
+
+    damaged = (
+        dict(status="new", attempts=0, history=[dict(task_id="old", result=dict(status="SUCCESS"))])
+        if damage == "history"
+        else dict(status="new", attempts=0, task_id=[], result=False)
+    )
+
+    def corrupt(journal, binding, key, record, recheck):
+        if damage == "link":
+            journal.put("run_job", binding, {})
+        else:
+            journal.put("image", key, damaged)
+        save(journal, binding, key, record, recheck)
+
+    monkeypatch.setattr(workflow, "save_intent", corrupt)
+    assert (await w.execute(m))["status"] == "blocked"
+    assert len(p.analysis) == 2 and not p.submissions
+    key, row = s.journal.records("image")[0]
+    assert s.journal.get("run_job", m["thread_id"] + ":0") == (
+        {} if damage == "link" else {"key": key}
+    )
+    assert row == ({"attempts": 0, "status": "new"} if damage == "link" else damaged)

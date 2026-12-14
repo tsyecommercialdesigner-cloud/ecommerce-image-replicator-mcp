@@ -17,6 +17,13 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
+from .analysis import (
+    AnalysisFailure,
+    UnverifiedHistory,
+    check_pending,
+    outcome_unknown,
+    prepare_reference,
+)
 from .config import Settings, read_keys
 from .design import edit_boundary, effective_delta, resolve_design, review_status
 from .images import CANVAS_ASPECT_TOLERANCE
@@ -32,7 +39,8 @@ from .models import (
 from .models import ReferenceReviewReport as ReviewReport
 from .postprocessing import recover_postprocessing
 from .provider import Provider, ProviderFailure, SubmissionUnknown
-from .recovery import RecoveryRejected, preflight, prepare_recovery
+from .receipts import linked_image
+from .recovery import RecoveryRejected, checked_target, preflight, prepare_recovery
 from .routing import WorkspaceRouter
 from .runtime import StartupError, open_journal
 from .storage import canonical, digest
@@ -53,7 +61,10 @@ prepare_run. execute_run authorizes paid LLM and image requests for the frozen m
 returns immediately; poll get_run. Resume uses the same run_id (legacy fixed mode: thread_id)
 and retained provider task_ids. prepare_revision uses parent_run_id in task mode.
 Use preflight_run for per-image analysis/copy diagnostics without supplier calls.
-prepare_analysis_recovery prepares ONLY selected blocked pre-image jobs, with corrected complete
+Stop on broken_recovery_link, missing_image_receipt or unverified_analysis_history.
+Follow verified recovery_run_id only. Never recreate an operation to bypass a block.
+prepare_analysis_recovery can migrate unsubmitted 2.5 jobs with target_image_model per update.
+It also prepares selected blocked pre-image jobs, with corrected complete
 deltas and/or explicit failed text/visual retry scopes. It returns a linked recovery run_id;
 it never executes. Keep the original parent and successful artifacts. Reuse request_id for
 idempotent preparation; follow recovery_run_id afterward. prepare_revision requires an artifact.
@@ -63,6 +74,8 @@ Small canvas aspect differences normalize to the requested canvas, crop padding,
 both original dimensions. Large aspect changes remain errors; never deliver raw as final.
 LLM analysis can be billable even when no image task was submitted. Valid cached result wins
 over a historical error marker. Never inspect private Host configs or edit journal records.
+For analysis outcome_unknown stop and verify attempt_id before preparing recovery.
+Never treat missing image task_id or an HTTP retry flag as consent to duplicate analysis charges.
 Never resubmit unknown image outcomes; reconcile with a known supplier task_id first.
 New runs preserve reference composition, object inventory and relationships, including props,
 stains, water, hands, actions, counts and control subjects. Deltas may adapt product copy,
@@ -116,9 +129,38 @@ class Service:
         if state["status"] == "running" and thread_id not in self.tasks:
             state = {**state, "status": "interrupted_or_other_process"}
         jobs = []
+        pending = (
+            manifest["version"] == 2
+            and thread_id not in self.tasks
+            and (
+                self.journal.records("analysis_pending")
+                or self.journal.sparse_history()
+                or any(outcome_unknown(r) for _, r in self.journal.records("llm"))
+            )
+        )
         for index, job in enumerate(manifest["jobs"]):
-            link = self.journal.get("run_job", f"{thread_id}:{index}")
-            record = self.journal.get("image", link["key"]) if link else None
+            link, record = linked_image(self.journal, f"{thread_id}:{index}")
+            saved = self.journal.get("job_result", result_key(thread_id, index)) or {}
+            if (
+                manifest["options"]["image_model"].startswith("gpt-image-2.5-")
+                and (not record or record.get("status") == "new")
+                and not saved.get("artifact")
+            ):
+                saved["recovery_action"] = "prepare_unsubmitted_images_with_2_6_and_authorize"
+            if manifest["version"] == 2 and not record and not saved.get("artifact") and pending:
+                try:
+                    check_pending(
+                        self.settings,
+                        self.journal,
+                        prepare_reference(self.settings.workspace, job, readonly=True),
+                    )
+                except (AnalysisFailure, UnverifiedHistory) as exc:
+                    saved.update(
+                        exc.diagnostic, generation_status="blocked", review_status="not_ready"
+                    )
+                except (ValueError, OSError):
+                    pass  # Keep status readable even when frozen inputs are unavailable.
+            expected = saved.pop("recovery_thread_id", None)
             jobs.append(
                 {
                     "index": index,
@@ -129,14 +171,15 @@ class Service:
                     "reference_sha256": job["sha256"],
                     "status": record["status"] if record else "not_submitted",
                     "task_id": record.get("task_id") if record else None,
+                    "request_model": record.get("request_model", record.get("model"))
+                    if record and record["attempts"]
+                    else None,
                     "model": record.get("model", manifest["options"]["image_model"])
                     if record and record["attempts"]
                     else None,
-                    **(self.journal.get("job_result", result_key(thread_id, index)) or {}),
-                    **(
-                        self.journal.get("analysis_recovery_link", result_key(thread_id, index))
-                        or {}
-                    ),
+                    **saved,
+                    **(self.journal.get("legacy_status", result_key(thread_id, index)) or {}),
+                    **checked_target(self.settings, self.journal, manifest, index, expected),
                 }
             )
         if (
@@ -307,6 +350,11 @@ class Service:
                     else parent.get("product_context", ProductContext().model_dump())
                 ),
             )
+            if parent["options"]["image_model"].startswith("gpt-image-2.5-"):
+                raise ValueError(
+                    "Prepare a separate 2.6 task for selected images; "
+                    "legacy revisions cannot silently switch models"
+                )
             child["options"] = RunOptions.model_validate(parent["options"]).model_dump()
             if parent["version"] == 1:
                 child["options"]["max_visual_revisions"] = legacy_revision_budget
@@ -314,8 +362,7 @@ class Service:
             for index, job in enumerate(parent["jobs"]):
                 if job["image_id"] not in by_id:
                     continue
-                link = self.journal.get("run_job", result_key(parent_thread_id, index))
-                record = self.journal.get("image", link["key"]) if link else None
+                link, record = linked_image(self.journal, result_key(parent_thread_id, index))
                 if not record or record["status"] != "downloaded":
                     raise ValueError(
                         "Revision requires a completed original image; "
@@ -397,10 +444,10 @@ class Service:
             return self.status(thread_id)
         if manifest["version"] == 2 and manifest.get("alignment_policy") != REFERENCE_POLICY:
             receipts = [
-                self.journal.get("run_job", result_key(thread_id, i))
+                linked_image(self.journal, result_key(thread_id, i))[1]
                 for i in range(len(manifest["jobs"]))
             ]
-            if not any(link and self.journal.get("image", link["key"]) for link in receipts):
+            if not any(receipts):
                 raise ValueError(
                     "Obsolete redesign run has no submitted tasks; prepare a reference-first run"
                 )
@@ -423,7 +470,10 @@ class Service:
                     (
                         result
                         if manifest["version"] == 2
-                        else {"status": "completed", "artifacts": result["artifacts"]}
+                        else {
+                            "status": result.get("status", "completed"),
+                            "artifacts": result["artifacts"],
+                        }
                     ),
                 )
             except asyncio.CancelledError:
@@ -525,11 +575,16 @@ def create_server(
                 "allowed_roots": [str(p) for p in router.allowed],
                 "state_directory": str(router.state_dir),
                 "task_identity": "run_id routes to immutable workspace/thread_id binding",
+                "run_options_schema": RunOptions.model_json_schema(),
                 "delta_item_schema": Delta.model_json_schema(),
                 "product_context_schema": ProductContext.model_json_schema(),
                 "review_schema": ReviewReport.model_json_schema(),
                 "analysis_recovery_update_schema": AnalysisRecoveryUpdate.model_json_schema(),
                 "analysis_recovery_policy": "explicit-pre-image-child-v1",
+                "analysis_outcome_policy": (
+                    "Verify attempt_id across configuration, batch and retry scopes. "
+                    "Follow recovery_run_id after resolution."
+                ),
                 "postprocess_recovery_policy": "downloaded-local-v1",
                 "canvas_compensation_policy": "canvas-normalize-v1",
                 "canvas_aspect_tolerance": CANVAS_ASPECT_TOLERANCE,
@@ -649,6 +704,15 @@ def create_server(
     ) -> dict[str, Any]:
         """Prepare linked recovery for selected blocked jobs with no image receipt; never executes.
 
+        For unverified_analysis_history restore original analysis settings and preflight offline.
+        For 2.5 migration set target_image_model on each update. Follow existing recovery links.
+        For broken_recovery_link inspect the original task. Never branch or retry that image.
+        Follow preflight recovery_action. For missing_image_receipt reconcile the original
+        image. For outside_analysis_recovery inspect the failed stage before retrying.
+        Exhausted caches qualify without executing first. Preparation never authorizes execution.
+        For outcome_unknown bind unknown_attempts[kind] to preflight attempt_id and provide
+        verified_text/verified_visual with image_id or explicitly accept_duplicate_charge
+        with retry_kinds. Never infer consent. Remaining attempts carry forward.
         delta is a complete per-image replacement. retry_kinds opens a fresh finite analysis
         budget only for the selected failed kinds. Use stable request_id on retries.
         """
@@ -801,9 +865,6 @@ def create_server(
             if index < 0 or index >= len(manifest["jobs"]):
                 raise ValueError("Invalid job index")
             validate_task_id(task_id)
-            link = service.journal.get("run_job", f"{local_id}:{index}")
-            if not link:
-                raise ValueError("No submission to reconcile")
             lock = portalocker.Lock(
                 str(
                     safe_path(
@@ -813,7 +874,9 @@ def create_server(
                 timeout=0,
             )
             with lock:
-                record = service.journal.get("image", link["key"])
+                link, record = linked_image(service.journal, f"{local_id}:{index}")
+                if not link or not record:
+                    raise ValueError("No submission to reconcile")
                 if record["status"] not in {"unknown", "submitting"}:
                     raise ValueError("Only unknown submissions may be reconciled")
                 provider = Provider(service.settings, read_keys(settings.project_root))
