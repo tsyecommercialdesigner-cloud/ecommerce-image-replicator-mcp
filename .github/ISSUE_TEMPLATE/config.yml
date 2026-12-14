@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安装、升级与 Host 配置
+    url: https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md
+    about: 查看安装步骤、版本核对、升级与回滚说明。
+  - name: MCP 使用与任务恢复
+    url: https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/docs/guidebook-of-ecommerce-image-replicator-mcp.md
+    about: 按任务阶段查找工具用法、错误处置和防重复提交说明。
