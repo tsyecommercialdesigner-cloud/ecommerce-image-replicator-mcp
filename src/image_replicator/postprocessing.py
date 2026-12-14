@@ -6,6 +6,8 @@ from pathlib import Path
 
 from .images import CanvasMismatch, geometry, load_image, postprocess
 from .inputs import safe_path
+from .receipts import linked_image
+from .recovery import checked_target
 from .storage import canonical, strict_json
 from .workflow import validate_task_id
 from .workflow_v2 import result_key
@@ -31,6 +33,10 @@ def recover_postprocessing(service, manifest: dict, image_ids: list[str]) -> dic
         key = result_key(manifest["thread_id"], index)
         row = {"image_id": job["image_id"], "index": index}
         try:
+            barrier = checked_target(service.settings, journal, manifest, index)
+            if barrier:
+                rows.append({**row, **barrier, "status": "rejected"})
+                continue
             previous = journal.get("job_result", key) or {}
             if previous.get("generation_status") == "generated":
                 artifact = safe_path(root, previous["artifact"])
@@ -38,10 +44,9 @@ def recover_postprocessing(service, manifest: dict, image_ids: list[str]) -> dic
                     raise LocalRecoveryRejected("artifact_hash_mismatch")
                 rows.append({**row, "status": "generated_preserved"})
                 continue
-            link = journal.get("run_job", key)
+            link, receipt = linked_image(journal, key)
             if not link or not re.fullmatch(r"[a-f0-9]{64}", link["key"]):
                 raise LocalRecoveryRejected("image_operation_missing")
-            receipt = journal.get("image", link["key"])
             if not receipt or receipt["status"] != "downloaded":
                 raise LocalRecoveryRejected("downloaded_receipt_required")
             task_id = validate_task_id(receipt["task_id"])

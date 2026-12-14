@@ -34,7 +34,7 @@ class FakeProvider:
 
     async def analyze(self, body):
         self.analysis.append(body)
-        if self.fail_primary and body["model"] == "gemini-3.8-flash":
+        if self.fail_primary and body["model"] == "gemini-4-hydrogen":
             raise ProviderFailure("Temporary LLM failure")
         ids = [
             json.loads(p["text"])["image_id"]
@@ -133,7 +133,7 @@ async def test_terminal_llm_http_failure_blocks_unchanged_resume(setup):
     assert provider.submissions == []
 
 
-@pytest.mark.parametrize("family", ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst"])
+@pytest.mark.parametrize("family", ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"])
 async def test_routes_actual_canvas_and_retains_model_on_resume(setup, family):
     workflow, _, provider = setup
     for name, size in [("1.png", (1024, 1024)), ("2.png", (2049, 2048)), ("10.png", (4096, 2016))]:
@@ -143,7 +143,10 @@ async def test_routes_actual_canvas_and_retains_model_on_resume(setup, family):
     with pytest.raises(ProviderFailure):
         await workflow.execute(manifest)
     expected = [family, family + "-2k", family + "-4k"]
-    assert [body["model"] for body in provider.submissions] == expected
+    sent = expected.copy()
+    if family.endswith("flare"):
+        sent[2] = family
+    assert [body["model"] for body in provider.submissions] == sent
     # The 2049px source is resized to a 2048px canvas: route by the canvas, not source.
     assert provider.submissions[1]["size"] == "2048x2048"
     assert provider.submissions[2]["size"] == "4096x2016"
@@ -212,8 +215,8 @@ async def test_llm_fallback_after_three(setup):
     provider.fail_primary = True
     await workflow.execute(manifest)
     models = [b["model"] for b in provider.analysis]
-    assert models.count("gemini-3.8-flash") == 6
-    assert models.count("gemini-3.7-flash") == 2
+    assert models.count("gemini-4-hydrogen") == 6
+    assert models.count("gemini-4-neon") == 2
 
 
 async def test_reordered_outputs_fail_before_generation(setup):
@@ -293,3 +296,340 @@ async def test_crash_after_intent_before_receipt_blocks_resubmission(setup):
     with pytest.raises(SubmissionUnknown):
         await workflow.execute(manifest)
     assert len(provider.submissions) == count
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("family", ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"])
+async def test_mixed_batch_routes_and_receipts(setup, version, family):
+    from image_replicator.server import Service
+    from image_replicator.workflow_v2 import ImageWorkflow
+
+    workflow, _, provider = setup
+    for file, size in zip(["1", "2", "10"], [(1024, 960), (1280, 768), (2064, 1024)], strict=True):
+        Image.new("RGB", size).save(workflow.root / f"references/images_1/{file}.png")
+    manifest = freeze_inputs(
+        workflow.root, RunOptions(image_model=family, concurrency=1), version=version
+    )
+    workflow.journal.put("manifest", manifest["thread_id"], manifest)
+    if version == 2:
+        workflow = ImageWorkflow(workflow.settings, workflow.journal, provider)
+    result = await workflow.execute(manifest)
+    rows = Service(workflow.settings).status(manifest["thread_id"])["jobs"]
+    assert [j["model"] for j in rows] == [family, family + "-2k", family + "-4k"]
+    sent = [family, family + "-2k", family if family.endswith("flare") else family + "-4k"]
+    assert [j["request_model"] for j in rows] == sent
+    assert [b["model"] for b in provider.submissions] == sent
+    assert [b["size"] for b in provider.submissions] == ["1024x960", "1280x768", "2064x1024"]
+    for path, size in zip(
+        result["artifacts"], [(1024, 960), (1280, 768), (2064, 1024)], strict=True
+    ):
+        with Image.open(workflow.root / path) as im:
+            assert im.size == size
+
+
+async def test_legacy_image_receipts(setup):
+    from image_replicator.models import GraphState
+
+    workflow, manifest, provider = setup
+    manifest["options"]["image_model"] = "gpt-image-2.5-flare"
+    job = manifest["jobs"][0]
+    state = GraphState(manifest["thread_id"], manifest, [job], prompts=["x"])
+    job["transform"] = {"canvas": [1024, 1024]}
+    key = workflow.operation_key(state, 0)
+    with pytest.raises(ProviderFailure, match="2.6"):
+        await workflow.generate_one(state, 0)
+    workflow.journal.put("image", key, {"status": "unknown", "attempts": 1})
+    with pytest.raises(SubmissionUnknown):
+        await workflow.generate_one(state, 0)
+    queries = []
+
+    async def query(task):
+        queries.append(task)
+        return {"status": "SUCCESS", "data": {"data": [{"b64_json": "YQ=="}]}}
+
+    provider.query = query
+    workflow.journal.put("image", key, {"status": "pending", "attempts": 1, "task_id": "old"})
+    for _ in range(2):
+        assert (await workflow.generate_one(state, 0))["task_id"] == "old"
+    assert queries == ["old"] and not provider.submissions
+
+
+async def test_v1_without_checkpoint_isolated_receipts(setup):
+    from image_replicator.server import Service
+    from image_replicator.storage import digest
+
+    workflow, _, provider = setup
+    for n in range(11, 16):
+        Image.new("RGB", (32, 32), "green").save(workflow.root / f"references/images_1/{n}.png")
+    m = freeze(workflow.root, RunOptions())
+    m["options"]["image_model"] = "gpt-image-2.5-flare"
+    for job in m["jobs"]:
+        job["delta"].update(texts=[], scene="fixture")
+    m.pop("thread_id")
+    t = m["thread_id"] = digest(m)
+    keys = await v1_keys(workflow, m)
+    journal = workflow.journal
+    journal.put("manifest", t, m)
+    calls = []
+
+    async def query(task):
+        calls.append(("query", task))
+        return {"task_id": task, "status": "SUCCESS", "data": {"data": [{}]}}
+
+    async def download(item, path):
+        calls.append(("download", None))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (1024, 1024)).save(path, format="PNG")
+
+    provider.query = query
+    provider.download = download
+    for i, status in enumerate(
+        ["pending", "success", "downloaded", "unknown", "pending", "pending", "success"]
+    ):
+        key = keys[i]
+        journal.put("run_job", f"{t}:{i}", {"key": key})
+        row = {"attempts": 1, "status": status, "task_id": f"task_{i}"}
+        if i == 1:
+            row["result"] = {"task_id": "task_1", "data": {"data": [{}]}}
+        if i == 2:
+            await download({}, workflow.root / f".replicator/raw/{key}.image")
+            calls.clear()
+        if i == 4:
+            row["task_id"] = "../bad"
+        if i == 5:
+            row["transform"] = {"canvas": [1, 1]}
+        if i == 6:
+            row["result"] = {"task_id": "other"}
+        journal.put("image", key, row)
+    import hashlib
+
+    snapshots = []
+    for _ in range(2):
+        result = await Workflow(workflow.settings, journal, provider).execute(m)
+        snapshots.append(
+            [
+                hashlib.sha256((workflow.root / name).read_bytes()).hexdigest()
+                for name in result["artifacts"]
+            ]
+        )
+        assert snapshots[0] == snapshots[-1]
+        assert result["status"] == "partial" and len(result["artifacts"]) == 3
+        assert calls == [("query", "task_0"), ("download", None), ("download", None)]
+        assert not provider.analysis and not provider.submissions
+        rows = Service(workflow.settings).status(t)["jobs"]
+        assert all(j["generation_status"] == "blocked" for j in rows[3:])
+    assert journal.get("manifest", t) == m
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("same_key", [True, False])
+async def test_v1_conflicting_owners_before_first_query(setup, reverse, same_key):
+    from image_replicator.server import Service
+    from image_replicator.storage import digest
+
+    workflow, _, provider = setup
+    root = workflow.root
+    Image.new("RGB", (1024, 1024), "green").save(root / "references/images_1/2.png")
+    m = freeze(root, RunOptions())
+    m["options"]["image_model"] = "gpt-image-2.5-flare"
+    if reverse:
+        m["jobs"][:2] = reversed(m["jobs"][:2])
+    assert m["jobs"][0]["sha256"] != m["jobs"][1]["sha256"]
+    m["jobs"][2]["delta"].update(texts=[], scene="fixture")
+    m.pop("thread_id")
+    t = m["thread_id"] = digest(m)
+    keys = await v1_keys(workflow, m)
+    j = workflow.journal
+    j.put("manifest", t, m)
+    for i in range(3):
+        op = "a" * 64 if same_key and i < 2 else keys[i]
+        j.put("run_job", f"{t}:{i}", {"key": op})
+        j.put(
+            "image",
+            op,
+            {"status": "pending", "attempts": 1, "task_id": "shared" if i < 2 else "independent"},
+        )
+    before = {k: r for k, r in j.records("image") if r["task_id"] == "shared"}
+    calls = []
+
+    async def query(task):
+        calls.append(task)
+        return {"task_id": task, "status": "SUCCESS", "data": {"data": [{}]}}
+
+    async def download(item, path):
+        calls.append("download")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (1024, 1024)).save(path, format="PNG")
+
+    provider.query = query
+    provider.download = download
+    snapshots = []
+    for _ in range(2):
+        result = await Workflow(workflow.settings, j, provider).execute(m)
+        assert len(result["artifacts"]) == 1 and result["status"] == "partial"
+        snapshots.append((root / result["artifacts"][0]).read_bytes())
+        assert (
+            calls == ["independent", "download"]
+            and not provider.submissions
+            and not provider.analysis
+        )
+        rows = Service(workflow.settings).status(t)["jobs"]
+        assert all(
+            r["error_code"] == "legacy_receipt_conflict" and not r["artifact"] for r in rows[:2]
+        )
+        assert all(j.get("image", k) == r for k, r in before.items())
+        assert j.get("manifest", t) == m and not list((root / "artifacts").glob("*shared*"))
+    assert snapshots[0] == snapshots[1]
+
+
+async def v1_keys(w, m):
+    from image_replicator.models import GraphState
+
+    state = GraphState(m["thread_id"], m)
+    state.prepared = (await w.prepare_images(state))["prepared"]
+    state.text_descriptions = [{"image_id": j["image_id"], "texts": []} for j in m["jobs"]]
+    state.visual_descriptions = [{"image_id": j["image_id"], "scene": "fixture"} for j in m["jobs"]]
+    state.prompts = (await w.compose(state))["prompts"]
+    return [w.operation_key(state, i) for i in range(len(m["jobs"]))]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "swap",
+        "normal",
+        "cross_key",
+        "cross_task",
+        "reuse",
+        "no_proof",
+        "cache",
+        "cache_swap",
+        "history",
+        "task_only",
+        "history_swap",
+        "stage10_missing",
+        "stage10_empty",
+        "stage10_cross",
+        "stage10_orphan",
+        "stage10_key",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_v1_operation_proof(setup, case, reverse):
+    import copy
+
+    from image_replicator.storage import digest
+
+    w, _, p = setup
+    j = w.journal
+    Image.new("RGB", (1024, 1024), "green").save(w.root / "references/images_1/2.png")
+    m = freeze(w.root, RunOptions())
+    m["jobs"] = m["jobs"][:2]
+    if reverse:
+        m["jobs"].reverse()
+    m["options"]["image_model"] = "gpt-image-2.5-flare"
+    for job in m["jobs"]:
+        if not case.startswith("cache"):
+            job["delta"].update(texts=[], scene="fixture")
+    if case.startswith("cache"):
+        for field, value in [("texts", []), ("scene", "fixture")]:
+            j.put(
+                "llm",
+                field,
+                {
+                    "attempts": 1,
+                    "result": [{"image_id": job["image_id"], field: value} for job in m["jobs"]],
+                },
+            )
+
+    def save(m):
+        m.pop("thread_id")
+        t = m["thread_id"] = digest(m)
+        j.put("manifest", t, m)
+        return t
+
+    t = save(m)
+    ops = await v1_keys(w, m)
+    if case == "no_proof":
+        ops = ["c" * 64, "d" * 64]
+    for i, op in enumerate(ops):
+        if case in ("history", "task_only", "history_swap"):
+            j.put(
+                "job_result",
+                f"{t}:{i}",
+                dict(generation_status="blocked", operation=op, task_id=f"task{i}"),
+            )
+        n = 1 - i if case == "task_only" else i
+        j.put("image", op, {"attempts": 1, "status": "pending", "task_id": f"task{n}"})
+        j.put("run_job", f"{t}:{1 - i if case.endswith('swap') else i}", {"key": op})
+    if case.startswith("stage10"):
+        with j.connect() as db:
+            db.execute("DELETE FROM records WHERE kind='run_job' AND key=?", (t + ":0",))
+        if case == "stage10_empty":
+            j.put("run_job", t + ":0", {})
+        owner = t
+        if case == "stage10_orphan":
+            owner = "a" * 64
+        if case == "stage10_cross":
+            other = copy.deepcopy(m)
+            other["options"]["concurrency"] = 7
+            owner = save(other)
+        evidence = dict(
+            generation_status="blocked",
+            operation=ops[1] if case == "stage10_key" else ops[0],
+            task_id="task0" if case == "stage10_key" else "task1",
+        )
+        j.put("job_result", owner + ":0", evidence)
+    runs = [m]
+    if case.startswith("cross") or case == "reuse":
+        other = copy.deepcopy(m)
+        other["options"]["concurrency"] = 7
+        ot = save(other)
+        runs.append(other)
+        for i, op in enumerate(ops):
+            if case == "cross_task":
+                op = str(i) * 64
+                j.put("image", op, {"attempts": 1, "status": "pending", "task_id": f"task{1 - i}"})
+            j.put("run_job", f"{ot}:{1 - i if case == 'cross_key' else i}", {"key": op})
+    calls = []
+
+    async def query(task):
+        calls.append(task)
+        return {"task_id": task, "status": "SUCCESS", "data": {"data": [{"n": int(task[-1])}]}}
+
+    async def download(item, path):
+        calls.append("download")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (1024, 1024), (item["n"] * 255, 0, 0)).save(path, format="PNG")
+
+    p.query = query
+    p.download = download
+    before = {k: dict(j.records(k)) for k in ["manifest", "run_job", "image"]}
+    for run in runs * 2:
+        result = await Workflow(w.settings, j, p).execute(run)
+        if case in {"normal", "reuse", "cache", "history"}:
+            assert calls == ["task0", "download", "task1", "download"]
+            assert len(result["artifacts"]) == 2
+            for i, path in enumerate(result["artifacts"]):
+                with Image.open(w.root / path) as im:
+                    assert im.getpixel((0, 0))[0] == 255 * i
+                import hashlib
+
+                row = j.get("job_result", f"{run['thread_id']}:{i}")
+                assert row["task_id"] == f"task{i}"
+                assert (
+                    row["artifact_sha256"]
+                    == hashlib.sha256((w.root / path).read_bytes()).hexdigest()
+                )
+        else:
+            assert not calls and not result["artifacts"] and result["status"] == "blocked"
+            assert before["image"] == dict(j.records("image"))
+            if case.startswith("stage10"):
+                assert j.get("job_result", owner + ":0") == evidence
+            if case in ("task_only", "history_swap"):
+                for i, op in enumerate(ops):
+                    assert j.get("job_result", f"{t}:{i}") == dict(
+                        generation_status="blocked", operation=op, task_id=f"task{i}"
+                    )
+        assert not p.analysis and not p.submissions
+        assert all(before[k] == dict(j.records(k)) for k in ["manifest", "run_job"])

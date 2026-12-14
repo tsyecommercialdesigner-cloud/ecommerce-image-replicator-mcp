@@ -14,6 +14,19 @@ from .diagnostics import record_llm_error
 from .network import create_http_client
 from .storage import atomic_write, canonical, strict_json
 
+PRIMARY_MODEL = "gemini-4-hydrogen"
+BACKUP_MODEL = "gemini-4-neon"
+LEGACY_PRIMARY = "gemini-3.8-flash"
+
+
+def image_request_model(model: str) -> str:
+    # Avoid the provider appending a second -4k to Flare on large canvases.
+    return "gpt-image-2.6-flare" if model == "gpt-image-2.6-flare-4k" else model
+
+
+def analysis_model(attempt: int) -> str:
+    return PRIMARY_MODEL if attempt < 3 else BACKUP_MODEL
+
 
 class SafeToRetry(Exception):
     """Transport failed before connecting; no HTTP request was sent."""
@@ -124,7 +137,17 @@ def analysis_body(
                     "type": "text",
                     "text": canonical({"image_id": job["image_id"], "transform": job["transform"]}),
                 },
-                {"type": "image_url", "image_url": {"url": data_url(job["prepared_path"])}},
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": (
+                            "data:image/png;base64,"
+                            + base64.b64encode(job["prepared_png"]).decode("ascii")
+                        )
+                        if "prepared_png" in job
+                        else data_url(job["prepared_path"])
+                    },
+                },
             ]
         )
     return {
@@ -156,6 +179,8 @@ class Provider:
         await self.client.aclose()
 
     async def analyze(self, body: dict) -> str:
+        if self.settings.request_exceeds_limit(len(canonical(body).encode())):
+            raise ProviderFailure("Analysis request exceeds configured byte limit")
         response = await self.client.post(
             self.settings.base_url + "/v1/chat/completions",
             json=body,

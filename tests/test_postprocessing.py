@@ -234,7 +234,7 @@ async def test_large_aspect_failure_keeps_receipt_raw_and_reports_dimensions(dow
     assert raw.read_bytes() == before
 
 
-@pytest.mark.parametrize("family", ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst"])
+@pytest.mark.parametrize("family", ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"])
 async def test_graph_automatically_compensates_base_model_output(workspace, family):
     (workspace / "prompts/images_1.json").write_text(
         canonical([{"texts": [], "scene": "fixture"}] * 3), encoding="utf-8"

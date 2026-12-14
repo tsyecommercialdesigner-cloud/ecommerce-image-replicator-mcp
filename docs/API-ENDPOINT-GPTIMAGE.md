@@ -1,3 +1,17 @@
+# 当前异步绘图契约
+
+2026-12-14 只读核对 [T8 公开模型目录](https://ai.t8star.org/api/pricing)。 六款均列为绘图及图像编辑。目录仅标注 openai，具体异步路径沿用本项目接口契约，尚未按型号在线验证。POST /v1/images/generations?async=true 传 model、size、prompt、image，取得 task_id 后 GET /v1/images/tasks/{task_id}。
+
+| 长边 L（px） | Flare | Sunburst |
+| --- | --- | --- |
+| L ≤ 1024 | `gpt-image-2.6-flare` | `gpt-image-2.6-sunburst` |
+| 1024 < L ≤ 2048 | `gpt-image-2.6-flare-2k` | `gpt-image-2.6-sunburst-2k` |
+| 2048 < L ≤ 4096 | `gpt-image-2.6-flare-4k` | `gpt-image-2.6-sunburst-4k` |
+
+内部档位 gpt-image-2.6-flare-4k 仅在 HTTP 提交时传 gpt-image-2.6-flare 与原 size，分别保留 model 和 request_model。其余五款按完整型号提交，禁止因错误自动换型重发。 同供应商既往同步 Flare 4K 请求出现过重复后缀，异步风险待核实。画布限制为项目约束，见 [工作流](WORKFLOW.md)。
+
+以下 2.5 资料仅供历史对照。
+
 # Models
 - gpt-image-2.5-flare 支持 [gpt-image-2 Generations, gpt-image-2 Edits, OpenAI Dall-e Format, Asyncio Mode, Query Async Task]
 - gpt-image-2.5-sunburst 支持 [gpt-image-2 Generations, gpt-image-2 Edits, OpenAI Dall-e Format, Asyncio Mode, Query Async Task]

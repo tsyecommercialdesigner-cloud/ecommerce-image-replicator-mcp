@@ -191,10 +191,39 @@ class AnalysisRecoveryUpdate(StrictModel):
     delta: Delta | None = None
     retry_kinds: list[Literal["text", "visual"]] = Field(default_factory=list)
     allow_terminal_http_retry: bool = False
+    unknown_attempts: dict[Literal["text", "visual"], str] = Field(default_factory=dict)
+    accept_duplicate_charge: bool = False
+    verified_text: TextDescription | None = None
+    verified_visual: VisualDescription | None = None
+    target_image_model: Literal["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"] | None = None
 
     @model_validator(mode="after")
     def explicit_recovery(self):
-        if self.delta is None and not self.retry_kinds:
+        verified = {
+            kind
+            for kind, item in (("text", self.verified_text), ("visual", self.verified_visual))
+            if item is not None
+        }
+        retry = set(self.unknown_attempts).intersection(self.retry_kinds)
+        if (
+            verified & set(self.retry_kinds)
+            or verified | retry != set(self.unknown_attempts)
+            or bool(retry) != self.accept_duplicate_charge
+            or any(
+                item.image_id != self.image_id
+                for item in (self.verified_text, self.verified_visual)
+                if item
+            )
+        ):
+            raise ValueError(
+                "Bind unknown attempt to verified result or explicit duplicate charge risk"
+            )
+        if (
+            not verified
+            and self.delta is None
+            and not self.retry_kinds
+            and self.target_image_model is None
+        ):
             raise ValueError("Supply a corrected complete delta or explicit analysis retry kinds")
         if len(set(self.retry_kinds)) != len(self.retry_kinds):
             raise ValueError("Analysis retry kinds must be unique")
@@ -202,8 +231,8 @@ class AnalysisRecoveryUpdate(StrictModel):
 
 
 class RunOptions(StrictModel):
-    image_model: Literal["gpt-image-2.5-flare", "gpt-image-2.5-sunburst"] = Field(
-        default="gpt-image-2.5-flare",
+    image_model: Literal["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"] = Field(
+        default="gpt-image-2.6-flare",
         description="Model family; the prepared canvas selects base (<=1024), -2k (<=2048), "
         "or -4k (<=4096) automatically.",
     )
