@@ -1,31 +1,31 @@
 # 使用手册
 
-> v0.1.9 为未发布候选。当前正式安装仍使用 v0.1.8。候选工具与操作见第 5 节，发布前仅供隔离验收。
+> **当前正式版 v0.1.9**。首次安装见[第 2 节](#2-项目初始化)。从 v0.1.7 或 v0.1.8 升级及回滚见[第 5 节](#5-启动排障与更新)。
 
-> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
+> v0.1.9 沿用 v0.1.8 的模型和工具契约。优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
 >
 > 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
 >
 > 遇到分析 `outcome_unknown` 或 `verify_analysis_outcome` 立即暂停该图。用 `preflight_run` 读取对应图和分析项的 `attempt_id`，请操作者核对。仅凭没有绘图编号不能断定分析免费。禁止改增量、迁移、改用备用模型或手填分析绕过核对。核实结果或明确接受重复收费风险后，按指南逐项准备恢复，执行另需授权。
 
-## v0.1.8 正式发布
+## v0.1.9 正式发布
 
-[v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 [版本说明](docs/releases/v0.1.8.md) · [CI/CD 操作说明](docs/CI-CD.md)
+[v0.1.9](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.9) 于 2026-12-15 14:32（北京时间）发布。标签和 `SOURCE_COMMIT` 均指向 [`2d7c1bca7bd875c256ad21335e7f9f57fc89f6f5`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/2d7c1bca7bd875c256ad21335e7f9f57fc89f6f5)。[版本说明](docs/releases/v0.1.9.md) · [CI/CD 操作说明](docs/CI-CD.md)
 
-[发布 PR #34](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/pull/34) 的 [Windows 和 Linux 完整验收](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49233140729) 通过，包含依赖审计、wheel 和源码包隔离安装及 stdio 检查。[主分支复验](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49233811086)确认文件树一致并复用同一批候选包，[受控发布](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49233984756) 后已下载并核对全部附件。标签中的手册保留发布前快照，以下是实际交付结果。
+[发布 PR #40](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/pull/40) 已通过 [Windows 和 Linux 完整验收](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49478582174)，包括依赖审计、构建、安装和协议发现。[主分支复验](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49479689085) 核对文件树后复用候选包。[受控发布](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/49479930336) 首次运行创建草稿，第二次运行沿用该草稿完成发布。标签内手册保留发布前快照，安装和升级请使用[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)。
 
-下载时核对 `SOURCE_COMMIT` 与上述提交一致。先比对 `SHA256SUMS` 自身的摘要，再用清单核对其余五份文件。下表只列发布附件，不含 GitHub 自动生成的源码归档。
+已重新下载并核对下列六份附件。手动验包时，先比对 `SHA256SUMS` 自身的摘要，再用清单核对其余五份文件。GitHub 自动生成的源码归档不在清单内。
 
 | 附件 | SHA-256 |
 | --- | --- |
-| [SHA256SUMS](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/SHA256SUMS) | `6cfd6c60ceb1525c882dc48e6505cfb62791b182b3a791cf752f721042855a97` |
-| [SOURCE_COMMIT](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/SOURCE_COMMIT) | `7d6a2d39f5f9687ad06a9909ef67e9ccdf63eac50871781ee88bb619159c4a4c` |
-| [candidate.json](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/candidate.json) | `60136f7783c805b1b9ffadb2056d0b37a6cfcfa6f2cbc68a5d02551859ef3652` |
-| [confirmation.json](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/confirmation.json) | `cdb92c8b03e3e95a263637b59d09bab9e00397bcec2a9cee192de3eb901a26d2` |
-| [ecommerce_image_replicator_mcp-0.1.8-py3-none-any.whl](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/ecommerce_image_replicator_mcp-0.1.8-py3-none-any.whl) | `f532b8b94286c84ea4caff2ae72e0fc4befc1ef890096752817b486343f884bf` |
-| [ecommerce_image_replicator_mcp-0.1.8.tar.gz](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/ecommerce_image_replicator_mcp-0.1.8.tar.gz) | `f45f2457b5275099b49194409c52d13ff32319067b203503b41c6ab12748836d` |
+| [SHA256SUMS](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.9/SHA256SUMS) | `a655b2ecd5aee02414651123af57574ac95123191396f279f6372c24ba9c6bcd` |
+| [SOURCE_COMMIT](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.9/SOURCE_COMMIT) | `bd42a4364e5b710b4f10e21d2f167d472d186bc50c8c081a419e7970a57d3a99` |
+| [candidate.json](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.9/candidate.json) | `3c15fdc20449b4ed76db009270fcac6eb304117bbdf1caaf64c72a01a6bc054e` |
+| [confirmation.json](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.9/confirmation.json) | `06fb848f5dacc4dcaa12002fa1a480ef76d3282fb083bd1933a63d71b295e7e7` |
+| [ecommerce_image_replicator_mcp-0.1.9-py3-none-any.whl](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.9/ecommerce_image_replicator_mcp-0.1.9-py3-none-any.whl) | `b3bc3f9e5a843d1d3837428bf3090574f9921976c19d67635ef066d81df3058b` |
+| [ecommerce_image_replicator_mcp-0.1.9.tar.gz](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.9/ecommerce_image_replicator_mcp-0.1.9.tar.gz) | `e47bf0953aafd63435d93f2ef20796eefe0410d535bd5da20f0a8e5132aca5e6` |
 
-本机 Windows 已用模拟供应商验证 v0.1.7 升级至 v0.1.8并回滚。旧任务、配置内容和权限保持不变，未决回执可续查且无重复提交。该验证未调用真实模型，未覆盖各宿主的生产环境。
+Windows 验收分别从 v0.1.7 和 v0.1.8 升级并回滚，检查了配置、权限、旧任务、成功图和新增回执。模拟供应商的未决任务恢复时没有重复提交。本地另用 Windows 隔离安装了与发布附件摘要一致的 wheel 和源码包，两次均发现 12 个工具、1 个资源和 1 个提示词。验证未向真实供应商发起请求。
 
 消费端 Agent 请先阅读[使用指南](docs/guidebook-of-ecommerce-image-replicator-mcp.md)。复制三种入口之一时一并复制相邻 docs 手册。
 
@@ -69,7 +69,7 @@ GitHub与PyPI用于下载源码和依赖，供应商域名用于业务请求，�
 
 ## 2. 项目初始化
 
-以下命令安装固定版本 v0.1.8。
+以下命令安装固定版本 v0.1.9。
 先从仓库Release核对发布状态、Windows CI及附件SOURCE_COMMIT全文；完整SHA必须对应该标签。
 仓库访问需成员自己的GitHub权限，不能把令牌拼入URL。D盘及运行账号须有相应空间与读写权限。
 
@@ -78,9 +78,9 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path 'D:\MCP' -Force | Out-Null
 $ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
 if (Test-Path $ProjectDir) { throw '目录已存在，请使用更新流程。' }
-$ExpectedCommit = '4fc5cd50f3100727be0a56031892ee78e17a356b'
+$ExpectedCommit = '2d7c1bca7bd875c256ad21335e7f9f57fc89f6f5'
 if ($ExpectedCommit -notmatch '^[a-fA-F0-9]{40}$') { throw 'SHA格式不正确，停止安装' }
-git clone --branch v0.1.8 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $ProjectDir
+git clone --branch v0.1.9 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $ProjectDir
 if ($LASTEXITCODE -ne 0) { throw 'clone 失败' }
 $ActualCommit = git -C $ProjectDir rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $ActualCommit -ne $ExpectedCommit) { throw '提交不匹配，停止安装' }
@@ -123,7 +123,7 @@ uv --directory 'D:\MCP\ecommerce-image-replicator-mcp' run --no-sync python scri
 if ($LASTEXITCODE -ne 0) { throw '协议发现失败，停止接入Host' }
 ```
 
-任务模式启动无需业务目录；选择业务目录时该目录需已存在。成功输出按实际安装版本报告；正式v0.1.6为11个工具、1个资源、1个提示，v0.1.7 和 v0.1.8 均为 12 个工具；失败非零退出。该检查不执行绘图，也不代表具体Host联调通过。
+任务模式启动无需业务目录；选择业务目录时该目录需已存在。成功输出按实际安装版本报告；正式v0.1.6为11个工具、1个资源、1个提示，v0.1.7 至 v0.1.9 均为 12 个工具；失败非零退出。该检查不执行绘图，也不代表具体Host联调通过。
 默认任务模式的smoke不验证真实密钥、工作区写权限或供应商认证；真实密钥在执行/供应商查询入口读取校验。
 
 现有用户可以继续显式指定原业务工作区；默认目录改名不代表自动迁移。不要只切换路径后丢弃原`.replicator`，其中包含任务与供应商恢复记录。
@@ -143,7 +143,7 @@ if ($LASTEXITCODE -ne 0) { throw '升级保留验证失败' }
 另已对v0.1.5→v0.1.6目标→v0.1.5完成旧任务保留验证；维护者可用 `scripts/verify_upgrade.py --candidate v0.1.6 --baseline v0.1.5` 复现，须先获取v0.1.1至v0.1.6标签。
 详细范围见[保留验证记录](docs/UPGRADE-PRESERVATION.md)；不覆盖真实Host跨权限切换及任意未来版本降级。
 
-## 4. 客户端配置（v0.1.8）
+## 4. 客户端配置（v0.1.9）
 
 本节交付 Cherry Studio、Codex、Claude Code / Claude-3p、DSH 四类 Host 的本地 stdio 配置。
 **已发布v0.1.2的模板省略三项预算，旧版仍须配置正值才能生成。v0.1.3已改为opt-in-v1：省略即不限制，无需填写三个数值。**
@@ -327,7 +327,7 @@ CLI注册写用户作用域，见4.6；项目作用域使用上面的表手工�
 缺少profile时先按其Host初始化，不能用 `--from-default-profile` 重置用户已有profile。
 临时 `--patch` 只在该次CLI启动生效；持久合并后不要同时再加载相同overlay。
 
-启动后确认没有插件加载/连接错误，Agent应看到 `mcp__ecommerce-image-replicator__inspect_inputs` 等工具（正式v0.1.6共11个，v0.1.7 和 v0.1.8 均为 12 个）。
+启动后确认没有插件加载/连接错误，Agent应看到 `mcp__ecommerce-image-replicator__inspect_inputs` 等工具（正式v0.1.6共11个，v0.1.7 至 v0.1.9 均为 12 个）。
 权限预设若禁用工具，应按用户授权范围启用，不能直接开放所有收费工具。
 该版DSH桥接Tools与Resources，但不桥接MCP Prompts；需从资源/手册获取流程，不把缺少提示模板当作MCP断连。
 `--dump-config` 展示合成配置，可能包含其他插件私密字段，只在本机查看，不提交或共享完整输出。
@@ -486,7 +486,7 @@ Cherry Studio与Claude-3p使用本节GUI流程，没有交付虚构的专用CLI�
 模板均已交付，静态解析、参数一致性和CLI注册/配置合成与GUI端到端分别记录。
 本次不改成员真实Host配置、不调用收费API。完成自己的配置后，逐项检查：
 
-1. MCP启动日志无错误；工具可发现（正式v0.1.6为11个，v0.1.7 和 v0.1.8 均为 12 个），当前会话已启用该服务。
+1. MCP启动日志无错误；工具可发现（正式v0.1.6为11个，v0.1.7 至 v0.1.9 均为 12 个），当前会话已启用该服务。
 2. 用真实消费项目绝对路径调用inspect_inputs；文件缺失应返回可解释的检查结果。
 3. Resources/Prompts按Host各自能力检查；DSH不支持Prompts，不能要求它显示提示模板。
 4. 后续生成仍按第8节确认输入与预算；不能为测试连接自动提交绘图。
@@ -534,19 +534,19 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 供应商技术边界、权限/路径/哈希/格式校验、同工作区单执行锁和有限自动重试策略仍生效；不是无限自动收费重试或无条件自动验收。
 完整清单见[运行限制审计](docs/OPERATIONAL-LIMITS.md)。已发布v0.1.2仍遵从旧限制，需升级实际服务才能采用新策略。
 
-### 从 v0.1.7 或 v0.1.8 升级至 v0.1.9（待发布）
+### 从 v0.1.7 或 v0.1.8 升级至 v0.1.9
 
-仅用于 Windows 原 Git 克隆。v0.1.9 还未发布，以下命令供隔离验收。发布后从正式 Release 取得 SOURCE_COMMIT 的完整 SHA。新装请用第 2 节的安装流程，同时替换标签和提交。
+仅用于 Windows 上的原 Git 克隆。先对照本页顶部的正式发布记录核对完整 SHA。全新安装请用第 2 节。
 
 **执行前** 暂停任务，关闭使用这些项目或状态目录的全部 MCP 服务。用运行 Host 的同一普通账号准备 PowerShell 7、Git、uv 和 Python 3.12，确保有备份和新环境所需的空间。
 
-**核验工具并执行** 填写发布 SHA、安装和备份路径，整块运行一次，按提示输入实际工作区。旧版本没有升级脚本，首次运行会获取独立工具副本并自动核对来源及版本。保留原 Host 配置和密钥。
+**核验工具并执行** 发布 SHA 已填好。核对工具、安装和备份路径，整块运行一次，按提示输入实际工作区。旧版本没有升级脚本，首次运行会获取独立工具副本并自动核对来源及版本。保留原 Host 配置和密钥。
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
     $Action = 'upgrade'
-    $Sha = '<待发布后填写 SOURCE_COMMIT 的完整 SHA>'
+    $Sha = '2d7c1bca7bd875c256ad21335e7f9f57fc89f6f5'
     $Tools = 'D:\MCP-tools\replicator-v0.1.9'
     $Project = 'D:\MCP\ecommerce-image-replicator-mcp'
     $Origin = 'https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
@@ -600,7 +600,7 @@ if ($LASTEXITCODE) { Write-Error '维护未完成' -ErrorAction SilentlyContinue
 | 切换后安装或验证失败 | 保留原安装的 `.git`、两套环境和备份。按提示使用本次记录回滚，不手删残留包。 |
 | 记录不符、环境损坏或中断后状态未知 | 保持停服。维护者先核对备份、当前目录和原发布提交。在确认原提交且保留现有环境后，才在空的 `.venv` 路径按原锁执行 `uv sync --locked --no-dev --python 3.12`，再按原版安装步骤复验。不自动用旧库覆盖当前项目。 |
 
-正常升级只运行上方入口。维护者需要单独排查版本时，可在目标安装目录用其虚拟环境解释器执行 `uv run --no-sync python scripts/smoke.py --project-root . --expected-version 0.1.9`（仅适用该候选）。预期返回 `passed`、版本 0.1.9、12 个工具、1 个资源、1 个提示词和零供应商请求。该检查不证明外部网络或账号可用。见[维护说明](docs/UPGRADE-PRESERVATION.md)。
+正常升级只运行上方入口。维护者需要单独排查版本时，可在目标安装目录用其虚拟环境解释器执行 `uv run --no-sync python scripts/smoke.py --project-root . --expected-version 0.1.9`（适用于 v0.1.9）。预期返回 `passed`、版本 0.1.9、12 个工具、1 个资源、1 个提示词和零供应商请求。该检查不证明外部网络或账号可用。见[维护说明](docs/UPGRADE-PRESERVATION.md)。
 
 ### 启动参数与保留边界
 
@@ -709,7 +709,7 @@ status=blocked。scheduled 只表示已安排执行，不代表生成成功，�
 工作区目录必须已存在，可由Agent在获授权的项目目录内准备 references/<group>、products、brief 和可选prompts。
 产品事实写brief/design.json；prompts/<group>.json是按自然顺序的一图一项增量数组；路径/样例见工作流契约。
 先读取replicator://input-contract和prepare_inputs，再调用inspect_inputs确认图片ID。
-下面是v0.1.8  prepare_run 的完整参数示例。若仍使用 v0.1.7，请省略 image_model 或传 gpt-image-2.5-flare。路径换成实际项目；不提供selected_image_ids时选择全部，试样时务必传目标ID数组：
+下面是 v0.1.9 的 `prepare_run` 的完整参数示例。若仍使用 v0.1.7，请省略 image_model 或传 gpt-image-2.5-flare。路径换成实际项目；不提供selected_image_ids时选择全部，试样时务必传目标ID数组：
 
 ```json
 {
@@ -729,7 +729,7 @@ status=blocked。scheduled 只表示已安排执行，不代表生成成功，�
 Agent 根据 brief/产品图/竞品图，按 inspect_inputs 顺序写 prompts 数组，调用 prepare_run，
 检查 jobs 后调用 execute_run，再轮询 get_run。options.image_model 选择 flare 或 sunburst 系列；
 按预处理后画布长边自动选版本：<=1024 无后缀，1024 < 长边 <=2048 使用 -2k，
-2048 < 长边 <=4096 使用 -4k。逻辑档位由 jobs[].model 返回，v0.1.8 实际发送的型号见 jobs[].request_model。
+2048 < 长边 <=4096 使用 -4k。逻辑档位由 jobs[].model 返回，v0.1.9 实际发送的型号见 jobs[].request_model。
 当前以原始参考图的构图、对象和互动关系为基线；允许产品属性与品牌主题变化。v2 只反推缺失字段，再逐图生成、落盘和对照验收。产品事实和默认要求写入
 brief/design.json；Markdown 仅冻结留档，不再整段加入提示。完整 texts/scene 可以省去两类反推。
 相同冻结输入得到同一 thread_id；修改原文件需重新 prepare。
@@ -861,7 +861,7 @@ v0.1.0在管理员环境首次启动时可能创建仅SYSTEM、Administrators及
 已知展示问题：已发布v0.1.1的MCP serverInfo仍显示0.1.0，发行包及SOURCE_COMMIT为正确的0.1.1版本，Windows权限修复已包含。v0.1.2 已修复版本展示并验证与发行元数据一致；不覆盖v0.1.1附件。
 
 >
-**v0.1.8 逐图恢复顺序**
+**v0.1.9 逐图恢复顺序**
 
 若旧记录只保留部分成员信息，切换令牌上限后可能无法确认分析类型。保留原配置和任务号，先做离线核对。历史绑定丢失时，已记录的任务号仍可能属于其他图。即使状态为 `new`，历史中存在成功、未决或矛盾记录也应暂停。
 
@@ -871,6 +871,6 @@ v0.1.0在管理员环境首次启动时可能创建仅SYSTEM、Administrators及
 2. 迁移会保留可核实的原分析证据。切换令牌上限后先离线预检，已成功或核实的文字不重复请求。六次失败不会因换配置自动清零。只有确认要重试的失败项才列入 `retry_kinds`。未决项先核实对应 `attempt_id`，单独确认重复计费风险后才可选择重试。
 3. 即使没有成品，历史任务号仍须与操作键相符。`new` 回执带空任务号或空结果也须暂停。只沿有效 `recovery_run_id` 继续，同参数重入沿用原 `request_id`。父子关联缺失或相互矛盾时停止该图，向维护者报告原任务、图号和错误码。勿补写数据库、直接下载或换号重提。准备不会自动执行，执行前核对授权范围。
 
-> v0.1.8 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
+> v0.1.9 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
 
-v0.1.8 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。
+v0.1.9 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。
