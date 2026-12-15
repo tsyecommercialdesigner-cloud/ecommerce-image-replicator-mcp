@@ -46,6 +46,7 @@ def test_same_legacy_id_is_isolated_and_stable_across_restart(projects):
     sb.journal.put("manifest", manifest["thread_id"], copy.deepcopy(manifest))
     rb = router.bind(sb, manifest["thread_id"])
     assert ra != rb
+    assert not (router.state_dir / ".replicator/registry-proof").exists()
     sa.journal.put("run", manifest["thread_id"], {"status": "prepared", "marker": "a"})
     sb.journal.put("run", manifest["thread_id"], {"status": "prepared", "marker": "b"})
     restarted = WorkspaceRouter(settings, task_workspaces=True)
