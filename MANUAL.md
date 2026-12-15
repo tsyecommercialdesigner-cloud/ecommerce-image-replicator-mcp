@@ -1,5 +1,7 @@
 # 使用手册
 
+> v0.1.9 为未发布候选。当前正式安装仍使用 v0.1.8。候选工具与操作见第 5 节，发布前仅供隔离验收。
+
 > v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
 >
 > 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
@@ -23,7 +25,7 @@
 | [ecommerce_image_replicator_mcp-0.1.8-py3-none-any.whl](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/ecommerce_image_replicator_mcp-0.1.8-py3-none-any.whl) | `f532b8b94286c84ea4caff2ae72e0fc4befc1ef890096752817b486343f884bf` |
 | [ecommerce_image_replicator_mcp-0.1.8.tar.gz](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/download/v0.1.8/ecommerce_image_replicator_mcp-0.1.8.tar.gz) | `f45f2457b5275099b49194409c52d13ff32319067b203503b41c6ab12748836d` |
 
-本机 Windows 已用模拟供应商验证 v0.1.7 升级至本次候选并回滚。旧任务、配置内容和权限保持不变，未决回执可续查且无重复提交。该验证未调用真实模型，未覆盖各宿主的生产环境。
+本机 Windows 已用模拟供应商验证 v0.1.7 升级至 v0.1.8并回滚。旧任务、配置内容和权限保持不变，未决回执可续查且无重复提交。该验证未调用真实模型，未覆盖各宿主的生产环境。
 
 消费端 Agent 请先阅读[使用指南](docs/guidebook-of-ecommerce-image-replicator-mcp.md)。复制三种入口之一时一并复制相邻 docs 手册。
 
@@ -114,7 +116,7 @@ Agent工作区按第8节准备输入；不覆盖已有业务文件。
 检查格式、lint、类型、测试和秘密模式；失败返回非零。测试包含实际 SDK stdio 子进程，
 资源/提示/工具发现、输入准备、错误返回与 SQLite 恢复，使用临时目录和假值，不触发收费。
 构建用 `uv build --no-sources`；依赖检查用 `uv run --no-sync pip-audit`。
-CI job 超时设为15分钟。成员无需安装开发依赖即可执行下面的只读协议发现检查（45秒超时，不请求供应商）：
+完整验收的 Windows 作业限时 35 分钟，Linux 作业限时 20 分钟。成员无需安装开发依赖即可执行下面的只读协议发现检查（45秒超时，不请求供应商）：
 
 ```powershell
 uv --directory 'D:\MCP\ecommerce-image-replicator-mcp' run --no-sync python scripts/smoke.py --project-root 'D:\MCP\ecommerce-image-replicator-mcp'
@@ -532,110 +534,73 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 供应商技术边界、权限/路径/哈希/格式校验、同工作区单执行锁和有限自动重试策略仍生效；不是无限自动收费重试或无条件自动验收。
 完整清单见[运行限制审计](docs/OPERATIONAL-LIMITS.md)。已发布v0.1.2仍遵从旧限制，需升级实际服务才能采用新策略。
 
-### 从 v0.1.7 升级到 v0.1.8
+### 从 v0.1.7 或 v0.1.8 升级至 v0.1.9（待发布）
 
-先停止所有Host管理的本服务子进程，避免SQLite/WAL备份时仍有写入。记录旧配置，保留原project-root/state-dir、允许根、工作区模式和所有显式配置的限制；v0.1.8无需新增必需参数。
-保持现有业务目录不移动，固定模式保留原--workspace；已使用任务模式的继续原配置。此次升级不要求切换工作区模式。
+仅用于 Windows 原 Git 克隆。v0.1.9 还未发布，以下命令供隔离验收。发布后从正式 Release 取得 SOURCE_COMMIT 的完整 SHA。新装请用第 2 节的安装流程，同时替换标签和提交。
 
-以下在普通PowerShell执行。按实际情况编辑业务目录列表；备份目录不能放进被备份目录。
-已有自定义state-dir时也加入列表。目录含junction/symlink时先停止，单独核对真实目录；不要把跳过链接的备份当成完整备份。
+**执行前** 暂停任务，关闭使用这些项目或状态目录的全部 MCP 服务。用运行 Host 的同一普通账号准备 PowerShell 7、Git、uv 和 Python 3.12，确保有备份和新环境所需的空间。
 
-```powershell
-$ErrorActionPreference = 'Stop'
-$ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
-$DataDirs = @('D:\EcommerceImageReplicator') # 改成实际原目录，可列多个
-$ExpectedCommit = '4fc5cd50f3100727be0a56031892ee78e17a356b'
-$ExpectedRepository = 'https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
-$Origin = git -C $ProjectDir remote get-url origin
-if ($LASTEXITCODE -ne 0) { throw '无法读取origin' }
-$Origin = $Origin.Trim().TrimEnd('/') -replace '\.git$', ''
-if ($Origin -notin @($ExpectedRepository, 'git@github.com:tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp')) {
-    throw 'origin与正式仓库不一致，停止核对'
-}
-$Changes = git -C $ProjectDir status --porcelain
-if ($LASTEXITCODE -ne 0 -or $Changes) { throw '源码有改动/未跟踪文件或状态检查失败，先保留并处理' }
-$PreviousCommit = git -C $ProjectDir rev-parse HEAD
-if ($LASTEXITCODE -ne 0) { throw '无法记录旧提交' }
-
-$State = Join-Path $ProjectDir '.replicator'
-if (Test-Path -LiteralPath $State) { $DataDirs += $State }
-foreach ($Dir in $DataDirs) {
-    $RootItem = Get-Item -LiteralPath $Dir -Force -ErrorAction Stop
-    if (!$RootItem.PSIsContainer -or ($RootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "不是普通目录：$Dir"
-    }
-    $Links = Get-ChildItem -LiteralPath $Dir -Recurse -Force -ErrorAction Stop |
-        Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
-    if ($Links) { throw "目录含链接，请先核对：$Dir" }
-}
-$Backup = Join-Path 'D:\MCP-backups' ('replicator-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-New-Item -ItemType Directory -Path $Backup -ErrorAction Stop | Out-Null
-$Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-icacls $Backup /inheritance:r /grant:r "*${Sid}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw '备份权限设置失败' }
-$PreviousCommit | Set-Content (Join-Path $Backup 'previous-commit.txt') -Encoding utf8
-$DataDirs | Set-Content (Join-Path $Backup 'data-directories.txt') -Encoding utf8
-$EnvFile = Join-Path $ProjectDir '.env'
-$EnvHash = $null
-if (Test-Path -LiteralPath $EnvFile) {
-    $EnvHash = (Get-FileHash -LiteralPath $EnvFile).Hash
-    $EnvAcl = (Get-Acl -LiteralPath $EnvFile).Sddl
-    Copy-Item -LiteralPath $EnvFile -Destination (Join-Path $Backup '.env') -ErrorAction Stop
-    $EnvAcl | Set-Content (Join-Path $Backup 'env-acl.txt') -Encoding utf8
-}
-for ($i=0; $i -lt $DataDirs.Count; $i++) {
-    robocopy $DataDirs[$i] (Join-Path $Backup "data-$i") /E /COPY:DAT /DCOPY:DAT /XJ /R:1 /W:1 | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw '数据备份失败' }
-}
-Write-Host "备份位置：$Backup；旧提交：$PreviousCommit"
-
-git -C $ProjectDir fetch origin tag v0.1.8
-if ($LASTEXITCODE -ne 0) { throw '获取标签失败' }
-$Target = git -C $ProjectDir rev-parse 'v0.1.8^{commit}'
-if ($LASTEXITCODE -ne 0 -or $Target -ne $ExpectedCommit) { throw '发布提交不匹配' }
-git -C $ProjectDir switch --detach --no-overwrite-ignore v0.1.8
-if ($LASTEXITCODE -ne 0) { throw '切换失败，保留数据并停止' }
-uv --directory $ProjectDir sync --locked --no-dev
-if ($LASTEXITCODE -ne 0) { throw '锁定安装失败，不启动' }
-if ($EnvHash) {
-    if ((Get-FileHash -LiteralPath $EnvFile).Hash -ne $EnvHash -or (Get-Acl -LiteralPath $EnvFile).Sddl -ne $EnvAcl) {
-        throw '.env内容或ACL变化，请保留现场核对'
-    }
-}
-uv --directory $ProjectDir run --no-sync python scripts/smoke.py --project-root $ProjectDir
-if ($LASTEXITCODE -ne 0) { throw '协议复验失败' }
-Write-Host '安装及发现检查通过；请合并Host配置并按第8节查询旧任务。'
-```
-
-备份副本使用受限备份目录权限，数据复制没有承诺克隆原ACL；原文件ACL不修改，`.env`原SDDL另存供核对。
-备份不进Git。任一步失败不执行后续步骤，不使用reset/clean、删除数据库或重建工作区代替恢复。
-若继续使用固定模式，保留旧 `--workspace` 即可；任务模式已有run_id直接get_run，仅未绑定的旧thread_id需要import_run，不重新prepare旧任务。
-
-### 回滚到已发布 v0.1.7
-
-先停止MCP并保留升级后新增数据及索引。以下仅针对已核验的v0.1.7，不能用于任意历史版本：
+**核验工具并执行** 填写发布 SHA、安装和备份路径，整块运行一次，按提示输入实际工作区。旧版本没有升级脚本，首次运行会获取独立工具副本并自动核对来源及版本。保留原 Host 配置和密钥。
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
-$OldWorkspace = 'D:\EcommerceImageReplicator' # 实际原目录，不移动
-$Changes = git -C $ProjectDir status --porcelain
-if ($LASTEXITCODE -ne 0 -or $Changes) { throw '存在本地改动或状态检查失败，停止回滚' }
-git -C $ProjectDir fetch origin tag v0.1.7
-if ($LASTEXITCODE -ne 0) { throw '获取旧标签失败' }
-$OldCommit = git -C $ProjectDir rev-parse 'v0.1.7^{commit}'
-if ($LASTEXITCODE -ne 0 -or $OldCommit -ne '88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3') {
-    throw '旧标签提交不匹配'
+& {
+    $ErrorActionPreference = 'Stop'
+    $Action = 'upgrade'
+    $Sha = '<待发布后填写 SOURCE_COMMIT 的完整 SHA>'
+    $Tools = 'D:\MCP-tools\replicator-v0.1.9'
+    $Project = 'D:\MCP\ecommerce-image-replicator-mcp'
+    $Origin = 'https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
+    if ($Sha -cnotmatch '^[0-9a-f]{40}$' -or $Action -cnotin 'upgrade','rollback') { throw '请核对发布 SHA 和操作' }
+    if ($Action -eq 'upgrade') {
+        $Work = @(Read-Host '输入真实工作区绝对路径')
+        $Options = @{Tag='v0.1.9';ExpectedCommit=$Sha;BackupRoot='D:\MCP-backups';Workspace=$Work}
+    } else {
+        $Options = @{Record=(Read-Host '原升级 record.json 的绝对路径')}
+    }
+    if (!(Test-Path -LiteralPath $Tools)) {
+        if ($Action -eq 'rollback') { throw '请先找回已核验的工具副本' }
+        git clone --branch v0.1.9 --single-branch $Origin $Tools
+        if ($LASTEXITCODE) { throw '获取工具失败' }
+    }
+    function Read-ReplicaGit {
+        $value = git -C $Tools @args
+        if ($LASTEXITCODE) { throw '工具仓库检查失败，请核对 Git 和目录' }
+        $value
+    }
+    if ((Read-ReplicaGit remote get-url origin) -cne $Origin -or
+        (Read-ReplicaGit rev-parse HEAD) -cne $Sha -or
+        (Read-ReplicaGit rev-parse 'refs/tags/v0.1.9^{commit}') -cne $Sha -or
+        (Read-ReplicaGit ls-files -v | Where-Object { $_ -cnotmatch '^H ' }) -or
+        (Read-ReplicaGit status --porcelain=v1 --untracked-files=all --ignored)) {
+        throw '工具来源、版本、索引或文件异常，请保留现场并重新取得干净副本'
+    }
+    & "$Tools\scripts\$Action.ps1" -ProjectDir $Project @Options
 }
-git -C $ProjectDir switch --detach --no-overwrite-ignore v0.1.7
-if ($LASTEXITCODE -ne 0) { throw '源码回滚失败' }
-uv --directory $ProjectDir sync --locked --no-dev
-if ($LASTEXITCODE -ne 0) { throw '旧版锁定安装失败' }
-uv --directory $ProjectDir run --no-sync python scripts/smoke.py --project-root $ProjectDir --workspace $OldWorkspace
-if ($LASTEXITCODE -ne 0) { throw '旧版协议检查失败' }
+if ($LASTEXITCODE) { Write-Error '维护未完成' -ErrorAction SilentlyContinue }
 ```
 
-回滚仅用于旧版能够识别的任务。保留原配置、密钥、状态目录、两代工作区记录和成功图。不要让 v0.1.7 执行 v0.1.8 的新任务、恢复分支或未决分析。需要处理这些记录时先恢复 v0.1.8，重启当前 MCP 连接并按原 run_id 预检。
+**成功后** 看到 `status=passed` 后，保存 `record` 路径和工具目录。脚本已核对备份、发布版本、依赖、图像读写和 MCP 协议，无需手工复查文件逐项摘要。重启 Host，确认版本并用原 `run_id` 只读查询旧任务。不要为验证再次出图。
+
+**多项目及可选参数**
+
+- 多个项目把 `$Work` 那行换成实际目录数组，例如 `$Work = @('E:\业务甲','E:\业务乙')`。使用自定义 `--state-dir` 时，在调用前加 `$Options.StateDir = @('E:\MCP状态')`，传入根目录。脚本自动包含默认状态目录和现有 `.env`，不导出用户级密钥。
+- 没有项目和历史任务的安装可以去掉读取 `$Work` 的一行，将 `Workspace=$Work` 换成 `NoWorkspace=$true`。工具只检查指定范围及可见绑定，无法发现未指定、未登记的目录。
+- 默认沿用环境代理。仅在 Host 已设为直连时加 `$Options.ProxyMode = 'direct'`。自动化调用应立即传递 `exit $LASTEXITCODE`。
+
+### 回滚或处理中断
+
+把上方整块的 `$Action` 改为 `'rollback'`，输入本次升级返回的 `record.json` 路径。新增项目或状态根分别用 `$Options.Workspace`、`$Options.StateDir` 补充。脚本先备份当前数据，再恢复原提交和原虚拟环境，自动刷新本项目的可编辑安装并复验，不重装旧环境的依赖。旧版仅查询它支持的任务，保留未决回执和新图片。
+
+| 遇到的情况 | 处理方法 |
+| --- | --- |
+| 文件占用、安装目录或参数错误 | 查看 `stage` 和 `recovery`，关闭占用该安装的服务或修正路径后重试。无需结束无关进程。 |
+| 本地改动或标签冲突 | 保留本地文件，核对发布目标。纯换行差异可继续预检，Git 拒绝切换时不要强制重置。 |
+| 项目漏列、注册表异常或残留日志 | 补齐漏列目录。数据库异常时保持停服，保留主库和日志，交维护者核对备份。不要手动替换历史文件。 |
+| 备份失败 | `backup_verified=false` 时不要使用该副本或继续切换。检查空间和权限。备份目录中的 `data-N` 对应记录中的源目录，备份含私有数据，请勿分享。 |
+| 切换后安装或验证失败 | 保留原安装的 `.git`、两套环境和备份。按提示使用本次记录回滚，不手删残留包。 |
+| 记录不符、环境损坏或中断后状态未知 | 保持停服。维护者先核对备份、当前目录和原发布提交。在确认原提交且保留现有环境后，才在空的 `.venv` 路径按原锁执行 `uv sync --locked --no-dev --python 3.12`，再按原版安装步骤复验。不自动用旧库覆盖当前项目。 |
+
+正常升级只运行上方入口。维护者需要单独排查版本时，可在目标安装目录用其虚拟环境解释器执行 `uv run --no-sync python scripts/smoke.py --project-root . --expected-version 0.1.9`（仅适用该候选）。预期返回 `passed`、版本 0.1.9、12 个工具、1 个资源、1 个提示词和零供应商请求。该检查不证明外部网络或账号可用。见[维护说明](docs/UPGRADE-PRESERVATION.md)。
 
 ### 启动参数与保留边界
 
@@ -835,7 +800,7 @@ artifacts和输入文件。备份前停止服务并包含SQLite WAL文件。索�
 ### Windows并发路径误拒绝：v0.1.4已修复
 
 v0.1.4已修复v0.1.3的Windows并发目录创建期间，普通路径与扩展前缀路径被误判不相容的缺陷。根因和稳定复现见[修复记录](docs/WINDOWS-PATH-FIX.md)。
-升级实际MCP并重启当前连接，复核serverInfo版本为0.1.8及原workspace_mode/allowed_roots/state_directory；沿原run_id先get_run查看逐图状态，再恢复原任务。固定模式继续原thread_id；unknown仍须先核查原供应商task_id，不重提收费请求。
+升级实际MCP并重启当前连接，复核serverInfo版本与实际目标版本一致及原workspace_mode/allowed_roots/state_directory；沿原run_id先get_run查看逐图状态，再恢复原任务。固定模式继续原thread_id；unknown仍须先核查原供应商task_id，不重提收费请求。
 不要重建prepare_run、删除任务索引或覆盖已成功产物。真实越界、链接/junction、设备路径及持续权限拒绝仍须排查，不能作为此缺陷绕过校验。旧标签及附件不变。
 
 ## 10. 常见问题

@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
+    "v0.1.8": "4fc5cd50f3100727be0a56031892ee78e17a356b",
     "v0.1.1": "c85f396c559411a68bdd5a2cba4bbbe858ab3245",
     "v0.1.2": "036ef5e3246ce32f23ddd8138284fc1d18f357ed",
     "v0.1.3": "f437164d10a8a7dd7fd21bd85ee1deccf7b4533e",
@@ -64,14 +65,20 @@ def main():
     env = os.environ.copy()
     for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"):
         env.pop(key, None)
-    env["UV_CACHE_DIR"] = str(temporary / "cache")
+    for key in list(env):
+        if "API_KEY" in key or key.startswith("GIT_"):
+            env.pop(key)
+    if not env.get("UV_OFFLINE"):
+        env["UV_CACHE_DIR"] = str(temporary / "cache")
+    env["PYTHONUTF8"] = "1"
     env["UV_LINK_MODE"] = "copy"
 
     def run(args, cwd=temporary):
+        child = env.copy()
         result = subprocess.run(
             [str(a) for a in args],
             cwd=cwd,
-            env=env,
+            env=child,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -80,20 +87,33 @@ def main():
         )
         logs.append(
             {
-                "command": list(map(str, args)),
+                "program": Path(args[0]).name,
                 "exit": result.returncode,
-                "stdout": result.stdout,
-                "stderr": result.stderr,
             }
         )
         if result.returncode:
-            raise RuntimeError(result.stderr[-1500:])
+            if args[0] == "pwsh":
+                for line in result.stderr.splitlines():
+                    if line.startswith("{"):
+                        try:
+                            failure = json.loads(line)
+                        except ValueError:
+                            continue
+                        print(failure.get("stage"), failure.get("code"), failure.get("switched"))
+            raise RuntimeError(f"Step {len(logs)} failed with exit {result.returncode}")
         return result.stdout.strip()
 
     try:
         install, workspace = temporary / "installation", temporary / "workspace"
         workspace.mkdir()
-        run(["git", "clone", "--no-local", "--no-checkout", ROOT, install])
+        real = args.candidate and args.baseline in {"v0.1.7", "v0.1.8"}
+        # Do not import a published target tag into candidate-only fixtures.
+        clone_args = ["git", "clone", "--no-local", "--no-checkout"]
+        if real:
+            clone_args.append("--no-tags")
+        run([*clone_args, ROOT, install])
+        if real:
+            run(["git", "fetch", "--no-tags", ROOT, "tag", args.baseline], install)
         probe = ROOT / "tests/fixtures/upgrade_probe.py"
         retained = []
         phases = (("seed", "v0.1.1"), ("upgrade", "v0.1.2"), ("rollback", "v0.1.1"))
@@ -101,11 +121,59 @@ def main():
             candidate = run(["git", "rev-parse", f"{args.candidate}^{{commit}}"], install)
             report["candidate"] = candidate
             phases = (("seed", args.baseline), ("upgrade", candidate), ("rollback", args.baseline))
+        if real:
+            tools = temporary / "tools"
+            run([*clone_args, ROOT, tools])
+            run(["git", "switch", "--detach", candidate], tools)
+            target = "v0.1.9"
+            for clone in (install, tools):
+                run(
+                    [
+                        "git",
+                        "remote",
+                        "set-url",
+                        "origin",
+                        "https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp",
+                    ],
+                    clone,
+                )
+                # Fixtures only: tag an unpublished candidate inside disposable clones.
+                run(["git", "tag", target, candidate], clone)
         for phase, tag in phases:
             before = snapshot(retained)
             assert run(["git", "rev-parse", f"{tag}^{{commit}}"], install) == TARGETS.get(tag, tag)
-            run(["git", "switch", "--detach", "--no-overwrite-ignore", tag], install)
-            run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12"], install)
+            if real and phase != "seed":
+                command = [
+                    "pwsh",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-File",
+                    tools / f"scripts/{phase}.ps1",
+                    "-ProjectDir",
+                    install,
+                ]
+                if phase == "upgrade":
+                    command.extend(
+                        [
+                            "-Tag",
+                            target,
+                            "-ExpectedCommit",
+                            candidate,
+                            "-BackupRoot",
+                            temporary / "safe copies",
+                            "-Workspace",
+                            workspace,
+                        ]
+                    )
+                else:
+                    command.extend(["-Record", report["upgrade_tool"]["record"]])
+                out = run(command)
+                report[phase + "_tool"] = json.loads(out.splitlines()[-1])
+                assert report[phase + "_tool"]["status"] == "passed"
+                assert run(["git", "rev-parse", "HEAD"], install) == TARGETS.get(tag, tag)
+            else:
+                run(["git", "switch", "--detach", "--no-overwrite-ignore", tag], install)
+                run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12"], install)
             assert snapshot(retained) == before, "Upgrade changed retained files or ACLs"
             private = install / ".env"
             if phase == "seed":
@@ -128,6 +196,16 @@ def main():
                 assert all(current[k] == v for k, v in original_artifacts.items())
             if phase == "upgrade":
                 retained.append(install / ".replicator")
+            if real and phase == "upgrade":
+                receipt = workspace / "new pending receipt"
+                receipt.write_bytes(b"pending")
+                retained.append(receipt)
+            if real and phase == "rollback":
+                assert receipt.read_bytes() == b"pending"
+                record = json.loads(Path(report["upgrade_tool"]["record"]).read_text("utf8"))
+                assert record["stage"] == "rolled_back"
+                assert "new pending receipt" in record["rollback_files"][str(workspace)]
+                report["new_receipt_preserved"] = True
         report.update(
             status="passed",
             retained_bytes_and_acls=True,
@@ -144,6 +222,9 @@ def main():
 
         shutil.rmtree(temporary, onexc=writable_retry)
         report["temporary_removed"] = not temporary.exists()
+        (reports / f"upgrade-preservation-{args.baseline}.json").write_text(
+            json.dumps(report, indent=2)
+        )
         (reports / "upgrade-preservation.json").write_text(json.dumps(report, indent=2))
         (reports / "upgrade-preservation-log.json").write_text(json.dumps(logs, indent=2))
     print(json.dumps(report, indent=2))

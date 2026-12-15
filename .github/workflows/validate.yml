@@ -13,7 +13,8 @@ permissions:
 jobs:
   checks:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Windows also runs historical installs and rollback to both supported baselines.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 35 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +47,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Released upgrade preservation failed' }
           uv run --no-sync python scripts/verify_upgrade.py --candidate HEAD --baseline v0.1.6
           if ($LASTEXITCODE -ne 0) { throw 'Candidate preservation failed' }
+          foreach ($baseline in 'v0.1.7', 'v0.1.8') {
+            uv run --no-sync python scripts/verify_upgrade.py --candidate HEAD --baseline $baseline
+            if ($LASTEXITCODE -ne 0) { throw "Maintenance round trip failed for $baseline" }
+          }
       - run: uv run --no-sync pip-audit
       - run: uv build --no-sources --no-create-gitignore --out-dir .cache/ci/dist
       - run: uv run --no-sync python scripts/verify_candidate_install.py .cache/ci/dist
