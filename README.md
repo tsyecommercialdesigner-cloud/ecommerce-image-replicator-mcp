@@ -12,7 +12,11 @@
 
 ## 发布状态
 
-[v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 Windows 和 Linux 验收通过，六份附件已核对 SHA-256。详见[安装、升级和附件校验](MANUAL.md)、[版本说明](docs/releases/v0.1.8.md)和[发布流程](docs/CI-CD.md)。
+请先核对[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)和[在线手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)中的完整提交。以下升级入口适用于正式发布的 v0.1.9。 Windows 用户从 v0.1.7 或 v0.1.8 升级时，关闭相关 MCP 服务，按[手册](MANUAL.md#5-启动排障与更新)指定实际项目并执行一次升级。工具自动备份、安装和验证。成功后保存返回的 `record` 路径，重启 Host 并查询原任务。
+
+需要回滚时，`scripts/rollback.ps1` 使用本次升级记录恢复原程序和运行环境，保留当前任务和图片。若有异常请按返回的 `recovery` 处理，见[维护说明](docs/UPGRADE-PRESERVATION.md)。
+
+历史版本 [v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 Windows 和 Linux 验收通过，六份附件已核对 SHA-256。详见[安装、升级和附件校验](MANUAL.md)、[版本说明](docs/releases/v0.1.8.md)和[发布流程](docs/CI-CD.md)。
 
 ## 任务级工作区
 
@@ -33,7 +37,7 @@ v0.1.6新增 `preflight_run` 和 `prepare_analysis_recovery`（v0.1.5没有）�
 ## 安装与使用
 
 Windows建议PowerShell 7、Git、Python 3.12和uv 0.12.23，安装于 `D:\MCP\ecommerce-image-replicator-mcp`。
-从本仓库取得 v0.1.8 标签，按[手册](MANUAL.md#2-项目初始化)核对完整SHA并执行 `uv sync --locked --no-dev`。
+从本仓库取得手册指定的正式版本标签，按[手册](MANUAL.md#2-项目初始化)核对完整SHA并执行 `uv sync --locked --no-dev`。
 凭据固定读取安装根 `.env`，逐字段回退至进程及Windows用户环境；业务工作区不参与凭据查找。
 密钥为 `ZHENZHEN_GEMINILLM_API_KEY` 和 `ZHENZHEN_GPTIMAGEGEN_API_KEY`。
 已有用户级密钥时，不要创建含空密钥字段的 `.env`；空值会阻止环境变量回退。
@@ -49,8 +53,8 @@ input-contract的execution_limit_policy为opt-in-v1时，batch_images、request_
 MCP配置见 [.mcp.json.example](.mcp.json.example)，四类Host完整JSON/TOML/YAML配置及三类CLI×三种Shell流程见[MANUAL](MANUAL.md#4-客户端配置v017)。
 Agent先读服务资源和提示，无需强制配置配套Skill、AGENTS.md或CLAUDE.md。
 
-- [发布记录](docs/releases/v0.1.8.md)：目标、CI、附件摘要及安装验证。
-- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7 升级至 v0.1.8 及旧任务回滚，保留密钥、原工作区模式、显式限制和状态目录。
+- [v0.1.9 版本说明](docs/releases/v0.1.9.md)及[交付验证记录](MANUAL.md)。
+- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7 或 v0.1.8 升至 v0.1.9 及原版本恢复，保留密钥、原工作区模式、显式限制和状态目录。
 - [保留验证](docs/UPGRADE-PRESERVATION.md)：Windows隔离验证v0.1.1→v0.1.2→v0.1.1，原文件内容/ACL及任务记录保留，未重复提交。
 - [工作流契约](docs/WORKFLOW.md)与[复刻契约](docs/DESIGN-V2.md)：输入及验收边界。
 - [验证记录](docs/VALIDATION.md)与[开发交接](docs/HANDOFF.md)：验证范围及历史决策。

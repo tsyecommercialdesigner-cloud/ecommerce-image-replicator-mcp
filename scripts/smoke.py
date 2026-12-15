@@ -3,7 +3,9 @@
 import argparse
 import asyncio
 import json
+import runpy
 import sys
+import tomllib
 from importlib.metadata import version
 from pathlib import Path
 
@@ -11,7 +13,24 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 
-async def check(project: Path, workspace: Path | None):
+def expected_version(project: Path, explicit: str | None) -> str:
+    """Resolve the target independently of the installed distribution."""
+    manifest = project / "pyproject.toml"
+    if manifest.is_file():
+        info = tomllib.loads(manifest.read_text(encoding="utf8"))["project"]
+        if info["name"] != "ecommerce-image-replicator-mcp" or (
+            explicit is not None and explicit != info["version"]
+        ):
+            raise ValueError("Project identity mismatch")
+        explicit = info["version"]
+    if not explicit:
+        raise ValueError("Missing independent target version")
+    if version("ecommerce-image-replicator-mcp") != explicit:
+        raise RuntimeError("Installed version differs from target")
+    return explicit
+
+
+async def check(project: Path, workspace: Path | None, target: str) -> None:
     params = StdioServerParameters(
         command=sys.executable,
         args=[
@@ -26,10 +45,8 @@ async def check(project: Path, workspace: Path | None):
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as client:
             await client.discover()
-            if client.server_info is None or client.server_info.version != version(
-                "ecommerce-image-replicator-mcp"
-            ):
-                raise RuntimeError("MCP server version differs from installed distribution")
+            if client.server_info is None or client.server_info.version != target:
+                raise RuntimeError("MCP server version differs from target")
             tools = await client.list_tools()
             expected = {
                 "inspect_inputs",
@@ -53,13 +70,14 @@ async def check(project: Path, workspace: Path | None):
                 raise RuntimeError("Installed resource/prompt discovery mismatch")
             contract = await client.read_resource("replicator://input-contract")
             data = json.loads(contract.contents[0].text)
-            if version("ecommerce-image-replicator-mcp") in {
+            if target in {
                 "0.1.3",
                 "0.1.4",
                 "0.1.5",
                 "0.1.6",
                 "0.1.7",
                 "0.1.8",
+                "0.1.9",
             }:
                 if data.get("operational_limit_policy") != "opt-in-v1":
                     raise RuntimeError("Installed operational limit policy mismatch")
@@ -84,7 +102,15 @@ async def check(project: Path, workspace: Path | None):
                 raise RuntimeError("Installed workspace mode mismatch")
     print(
         json.dumps(
-            {"status": "passed", "tools": 12, "resources": 1, "prompts": 1, "provider_requests": 0}
+            {
+                "status": "passed",
+                "version": target,
+                "runtime": "files+png+jpeg+ca+http",
+                "tools": 12,
+                "resources": 1,
+                "prompts": 1,
+                "provider_requests": 0,
+            }
         )
     )
 
@@ -93,17 +119,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--expected-version", help="Trusted release version for isolated installs")
+    parser.add_argument("--proxy-mode", choices=["environment", "direct"], default="environment")
     args = parser.parse_args()
+    target = expected_version(args.project_root, args.expected_version)
+    PROBE["validate_runtime"](args.proxy_mode)
     asyncio.run(
         asyncio.wait_for(
             check(
                 args.project_root.resolve(strict=True),
                 args.workspace.resolve(strict=True) if args.workspace else None,
+                target,
             ),
             timeout=45,
         )
     )
 
 
+PROBE = runpy.run_path(str(Path(__file__).with_name("runtime_probe.py")))
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        code = str(exc) if isinstance(exc, PROBE["Fault"]) else "PROTOCOL_FAILED"
+        print(json.dumps(PROBE["diagnostic"](code)))
+        sys.exit(1)
