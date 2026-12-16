@@ -20,14 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "ecommerce-image-replicator-mcp"
 REPO = "tsyecommercialdesigner-cloud/" + PACKAGE
 ORIGINS = {"https://github.com/" + REPO, "git@github.com:" + REPO}
-PROBE = runpy.run_path(str(ROOT / "scripts/runtime_probe.py"))
-SUPPORTED = {"0.1.7", "0.1.8", "0.1.9"}
-
-
-KNOWN = {
-    "0.1.7": "88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3",
-    "0.1.8": "4fc5cd50f3100727be0a56031892ee78e17a356b",
-}
 
 
 class Stop(Exception):
@@ -143,6 +135,60 @@ def clean(project: Path) -> None:
             "请先保存真实改动",
         )
         print("仅发现文本行尾差异，仍需通过 Git 安全切换检查")
+
+
+# The CLI must validate the tool checkout before executing any companion module.
+if __name__ == "__main__":
+    for key in list(os.environ):
+        if key.startswith(("GIT_", "UV_", "PYTHON")) and key not in {
+            "UV_OFFLINE",
+            "UV_CACHE_DIR",
+            "UV_HTTP_RETRIES",
+            "UV_CONCURRENT_DOWNLOADS",
+        }:
+            os.environ.pop(key)
+    os.environ.update(UV_LINK_MODE="copy", GIT_TERMINAL_PROMPT="0")
+    try:
+        origin(ROOT)
+        clean(ROOT)
+        git(
+            ROOT,
+            "ls-files",
+            "--error-unmatch",
+            "--",
+            "scripts/runtime_probe.py",
+            "scripts/check_secrets.py",
+            "scripts/verify_release.py",
+            "scripts/maintenance.py",
+            "scripts/smoke.py",
+            "scripts/verify_upgrade.py",
+            "scripts/maintenance-entry.ps1",
+            "scripts/upgrade.ps1",
+            "scripts/rollback.ps1",
+            "pyproject.toml",
+            "uv.lock",
+        )
+    except (Stop, OSError, subprocess.SubprocessError):
+        print(
+            json.dumps(
+                dict(
+                    code="TOOL_SOURCE_INVALID",
+                    stage="工具来源",
+                    switched=False,
+                    backup_verified=False,
+                    recovery="请重新取得同一固定提交的干净工具副本。",
+                )
+            ),
+            file=sys.stdout if sys.argv[2:] == ["--entry"] else sys.stderr,
+        )
+        sys.exit(1)
+
+
+PROBE = runpy.run_path(str(ROOT / "scripts/runtime_probe.py"))
+RELEASE = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
+SECRETS = runpy.run_path(str(ROOT / "scripts/check_secrets.py"))
+KNOWN = RELEASE["HISTORY"]
+SUPPORTED = set(KNOWN) | {"0.1.10"}
 
 
 def project_version(project: Path, sha: str) -> str:
@@ -487,18 +533,20 @@ def verify_environment(project: Path, sha: str, expected: str) -> None:
     require(python.is_file(), "缺少目标解释器")
     invoke("uv", "sync", "--locked", "--no-dev", "--check", cwd=project)
     invoke("uv", "pip", "check", "--python", python, cwd=project)
-    check = """import pathlib,sys,importlib.util,importlib.metadata
-root=pathlib.Path(sys.argv[1])
-if pathlib.Path(sys.prefix)!=root/'.venv' or pathlib.Path(
-    importlib.util.find_spec('image_replicator').origin
-).resolve().parent!=root/'src'/'image_replicator':
-    sys.exit(2)
-print(importlib.metadata.version(sys.argv[2]))
-"""
-    require(
-        invoke(python, "-I", "-B", "-c", check, project, PACKAGE, cwd=project) == expected,
-        "安装版本与发布目标不一致",
-    )
+    try:
+        actual = invoke(
+            python,
+            "-I",
+            "-B",
+            ROOT / "scripts/verify_upgrade.py",
+            project,
+            sha,
+            expected,
+            cwd=project,
+        )
+    except Stop as exc:
+        raise Stop("安装版本与发布目标不一致") from exc
+    require(actual == expected, "安装版本与发布目标不一致")
     with tempfile.TemporaryDirectory() as temp:
         report = probe_result(
             python,
@@ -536,28 +584,183 @@ def atomic(p: Path, data: dict) -> None:
     tmp.replace(p)
 
 
-def check_switch(project: Path, sha: str, tree_repo: Path | None = None) -> None:
-    clean(project)
-    files = git(tree_repo or project, "ls-tree", "-r", "--name-only", "-z", sha).split("\0")
-    target = {Path(f) for f in files if f}
+def paths(project, *args):
+    return set(filter(None, git(project, *args).split("\0")))
+
+
+def private(name: str, content: bytes) -> bool:
+    return SECRETS["private_path"](name) or SECRETS["private_content"](content)
+
+
+def conflicts(names, targets):
+    target = {Path(n.casefold()) for n in targets}
+    parents = {p for t in target for p in t.parents}
+    for n in names:
+        item = Path(n.casefold())
+        require(
+            item not in parents and not target.intersection([item, *item.parents]),
+            "切换会覆盖未跟踪或忽略文件",
+        )
+
+
+def changes(project, overwrite=False):
+    diff = ("--no-renames", "--name-only", "-z", "HEAD", "--")
+    staged = paths(project, "diff", "--cached", "--ita-invisible-in-index", *diff)
+    # Intent-to-add shares the empty blob with a real staged empty file.
     require(
-        not any(f.parts[0].lower() in {".venv", ".env", ".replicator"} for f in target),
+        staged == paths(project, "diff", "--cached", "--ita-visible-in-index", *diff),
+        "存在特殊索引条目，请先处理 git add -N 的添加意向",
+    )
+    modified = paths(project, "diff", "--no-renames", "--name-only", "-z", "--")
+    index = {}
+    for line in paths(project, "ls-files", "-v", "--stage", "-z"):
+        meta, name = line.split("\t", 1)
+        flag, mode, oid, stage = meta.split()
+        require(
+            flag == "H" and stage == "0" and mode in {"100644", "100755"},
+            "存在特殊索引或未合并文件",
+        )
+        index[name] = (mode, oid)
+    require(len({n.casefold() for n in index}) == len(index), "索引路径冲突")
+    result = {}
+    unsafe = []
+    for name in sorted(staged | modified):
+        p = safe(project / name)
+        require(not p.exists() or p.is_file(), "无法确认改动路径")
+        mode, oid = index.get(name, (None, None))
+        blob = (
+            subprocess.check_output(["git", "-C", project, "cat-file", "blob", oid], timeout=30)
+            if oid
+            else None
+        )
+        disk = p.read_bytes() if p.exists() else None
+        require(
+            not private(name, blob or b"") and not private(name, disk or b""),
+            "含私有内容，先另行保存",
+        )
+        eol = (
+            name not in staged
+            and disk is not None
+            and blob is not None
+            and b"\0" not in disk + blob
+            and disk != blob
+            and disk.replace(b"\r\n", b"\n") == blob.replace(b"\r\n", b"\n")
+        )
+        if not overwrite and not eol:
+            unsafe.append(name)
+        result[name] = (mode, blob, disk)
+    require(not unsafe, "安全模式发现真实改动 " + ", ".join(unsafe) + "，请先保存")
+    return result
+
+
+def check_switch(project: Path, sha: str, tree_repo: Path | None = None, restore=()) -> None:
+    tree = paths(tree_repo or project, "ls-tree", "-r", "--name-only", "-z", sha)
+    require(
+        len({p.casefold() for p in tree}) == len(tree) and not any(private(f, b"") for f in tree),
         "目标包含受保护路径",
     )
-    ignored = git(
-        project,
-        "ls-files",
-        "-z",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "--directory",
-        "--no-empty-directory",
-    ).split("\0")
-    for f in filter(None, ignored):
-        if Path(f).parts[0].lower() in {".venv", ".env", ".replicator"}:
-            continue
-        require(all(separate(Path(f), t) for t in target), "切换会覆盖忽略文件")
+    require(not paths(project, "ls-files", "-u", "-z"), "未合并")
+    require(
+        not any(not row.startswith("H ") for row in paths(project, "ls-files", "-v", "-z")),
+        "特殊索引",
+    )
+    for name in tree | set(restore):
+        safe(project / name)
+    for ignored in ([], ["--ignored"]):
+        other = paths(
+            project,
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            *ignored,
+            "--",
+            ".",
+            ":(exclude).venv",
+            ":(exclude).replicator",
+        )
+        conflicts(other, tree | set(restore))
+
+
+def source_copy(folder, items):
+    if not items:
+        return None
+    dest = folder / "source"
+    dest.mkdir()
+    rows = []
+    for i, (name, (mode, blob, disk)) in enumerate(items.items()):
+        row = dict(name=name, mode=mode)
+        for layer, content in (("index", blob), ("disk", disk)):
+            row[layer] = None
+            if content is not None:
+                (dest / f"{i}-{layer}").write_bytes(content)
+                row[layer] = [len(content), hashlib.sha256(content).hexdigest()]
+        rows.append(row)
+    info = dict(id=hashlib.sha256(json.dumps(rows).encode()).hexdigest(), files=rows)
+    require(read_copy(folder, info) == items, "源码备份不一致")
+    return info
+
+
+def read_copy(folder, info):
+    if info is None:
+        return {}
+    rows = info["files"]
+    require(
+        rows and info["id"] == hashlib.sha256(json.dumps(rows).encode()).hexdigest(), "源码清单不符"
+    )
+    result = {}
+    for i, row in enumerate(rows):
+        name = row["name"]
+        require(
+            not Path(name).anchor and ".." not in Path(name).parts and name not in result,
+            "RECORD_INVALID",
+        )
+        pair = []
+        for layer in ("index", "disk"):
+            content = None
+            if row[layer] is not None:
+                content = safe(folder / "source" / f"{i}-{layer}").read_bytes()
+                require(
+                    [len(content), hashlib.sha256(content).hexdigest()] == row[layer],
+                    "源码备份损坏",
+                )
+            require(not private(name, content or b""), "RECORD_INVALID")
+            pair.append(content)
+        result[name] = (row["mode"], *pair)
+    return result
+
+
+def restore_copy(project, items):
+    for name, (mode, blob, disk) in items.items():
+        p = safe(project / name)
+        if blob is None:
+            git(project, "update-index", "--force-remove", "--", name)
+        else:
+            oid = (
+                subprocess.check_output(
+                    ["git", "-C", project, "hash-object", "-w", "--stdin"], input=blob, timeout=30
+                )
+                .decode()
+                .strip()
+            )
+            git(project, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{name}")
+        if disk is None:
+            p.unlink(missing_ok=True)
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(disk)
+    require(changes(project, True) == items, "源码恢复核对失败")
+
+
+def exact(project, sha):
+    require(git(project, "rev-parse", "HEAD") == sha and not changes(project), "切换结果不符")
+
+
+def qualify(tag, sha):
+    try:
+        RELEASE["official"](tag, sha)
+    except Exception as exc:
+        raise Stop("请核对正式发布、标签、验证作业、附件、网络和 GitHub 读取权限") from exc
 
 
 def proxy_mode():
@@ -588,15 +791,6 @@ def probe_result(python, cwd, script, *args):
 def execute(options: dict, progress: dict) -> None:
     """Maintain one validated installation, preserving the original environment."""
     require(os.name == "nt" and sys.version_info[:2] == (3, 12), "需要 Windows 和 Python 3.12")
-    for key in list(os.environ):
-        if key.startswith(("GIT_", "UV_", "PYTHON")) and key not in {
-            "UV_OFFLINE",
-            "UV_CACHE_DIR",
-            "UV_HTTP_RETRIES",
-            "UV_CONCURRENT_DOWNLOADS",
-        }:
-            os.environ.pop(key)
-    os.environ.update(UV_LINK_MODE="copy", GIT_TERMINAL_PROMPT="0")
     mode = options.get("proxy_mode", "environment")
     require(mode in {"environment", "direct"}, "PROXY_INVALID")
     os.environ["REPLICATOR_PROBE_MODE"] = mode
@@ -605,8 +799,7 @@ def execute(options: dict, progress: dict) -> None:
         raise Stop("PROJECT_NOT_FOUND")
     project = directory(options["project"])
     require(separate(ROOT, project), "请从独立工具副本运行")
-    origin(ROOT)
-    clean(ROOT)
+    project_version(ROOT, git(ROOT, "rev-parse", "HEAD"))
     origin(project)
     safe(project / ".git")
     with exclusive(project):
@@ -623,7 +816,12 @@ def load_record(project: Path, record: Path, head: str) -> dict:
             and data["project"] == str(project)
             and data["backup"] == str(record.parent)
             and data["source"] in KNOWN.values()
-            and data["target"] == head
+            and data["format"] == 2
+            and data["tool"] == git(ROOT, "rev-parse", "HEAD")
+            and data["backup_id"] == record.parent.name
+            and (
+                data["target"] == head or (head == data["source"] and data["stage"] == "switching")
+            )
             and data["stage"] in {"switching", "installing", "validating", "complete"}
             and isinstance(data["workspaces"], list)
             and isinstance(data["states"], list)
@@ -631,6 +829,8 @@ def load_record(project: Path, record: Path, head: str) -> dict:
             "RECORD_INVALID",
         )
         require(safe(Path(data["saved_env"]) / "Scripts/python.exe").is_file(), "OLD_ENV_MISSING")
+        validate_backup(record.parent, data["files"])
+        read_copy(record.parent, data["source_copy"])
         return data
     except (KeyError, OSError, TypeError, ValueError) as exc:
         raise Stop("RECORD_INVALID") from exc
@@ -642,13 +842,13 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
     status["stage"] = "检查服务和文件占用"
     idle(project)
     status["stage"] = "核对安装和发布目标"
-    clean(project)
     head = git(project, "rev-parse", "HEAD")
+    status.update(source=head, current=head)
     tool = git(ROOT, "rev-parse", "HEAD")
-    require(git(ROOT, "tag", "--list", "v0.1.9"), "工具缺少发布标签")
-    verify_tag(ROOT, "v0.1.9", tool)
     version = project_version(project, head)
-    require(head == KNOWN.get(version, tool), "安装提交与发布不符")
+    local_changes = changes(project, not rollback and opt.get("overwrite", False))
+    require(not rollback or not local_changes, "回滚前请先保存本地改动")
+    original = {}
     work = list(opt["workspaces"])
     states = list(opt["states"])
     env = safe(project / ".venv")
@@ -656,7 +856,7 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
         status["stage"] = "核对原升级记录"
         record = safe(Path(opt["record"]))
         data = load_record(project, record, head)
-        require(head == tool, "RECORD_INVALID")
+        original = read_copy(record.parent, data["source_copy"])
         backup = record.parent.parent
         work = list(dict.fromkeys(data["workspaces"] + work))
         states = list(dict.fromkeys(data["states"] + states))
@@ -665,24 +865,38 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
         saved = Path(data["saved_env"])
     else:
         sha, tag = opt["commit"], opt["tag"]
-        require(sha == tool and tag == "v0.1.9" and version in KNOWN, "请核对源版本及目标 SHA")
+        require(head == KNOWN.get(version) and tag != "v" + version, "请核对源版本及目标 SHA")
+        qualify(tag, sha)
+        require(project_version(ROOT, sha) == tag[1:], "工具缺少目标版本")
+        verify_tag(ROOT, tag, sha)
         require((env / "Scripts/python.exe").is_file(), "原虚拟环境不完整")
         backup = safe(Path(opt["backup"]))
     verify_tag(project, tag, sha)
     require(separate(backup, project) and separate(backup, ROOT), "备份位置不安全")
     status["stage"] = "核对工作区和状态目录"
     roots = sources(project, backup, work, states, not work if rollback else opt["empty"])
-    check_switch(project, sha, tree_repo=project if rollback else ROOT)
+    check_switch(
+        project,
+        sha,
+        tree_repo=project if rollback else ROOT,
+        restore=set(local_changes) | set(original),
+    )
     status["stage"] = "核对备份和安装空间"
     size = sum(p.stat().st_size for p in env.rglob("*") if p.is_file())
     require(shutil.disk_usage(project).free > size, "请为新环境预留空间")
     status["stage"] = "复制并核对备份"
     folder, manifest = backup_data(backup, roots)
-    status.update(backup_verified=True, backup=str(folder))
+    status.update(backup_verified=False, backup=str(folder))
     if not rollback:
         record = folder / "record.json"
         saved = project / ".git" / folder.name / "environment"
         data = dict(
+            format=2,
+            tool=tool,
+            backup_id=folder.name,
+            branch=git(project, "rev-parse", "--abbrev-ref", "HEAD"),
+            source_copy=source_copy(folder, local_changes),
+            recovery=["rollback.ps1", "-ProjectDir", str(project), "-Record", str(record)],
             project=str(project),
             source=head,
             target=sha,
@@ -702,7 +916,13 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
 
     status["stage"] = "核对目标标签"
     verify_tag(project, tag, sha, True)
+    idle(project)
     require(snapshot(roots) == manifest, "备份后数据变化")
+    require(
+        git(project, "rev-parse", "HEAD") == head and changes(project, True) == local_changes,
+        "现场已变化",
+    )
+    check_switch(project, sha, restore=set(original) | set(local_changes))
     status["stage"] = "保留当前环境"
     destination = project / ".git" / folder.name
     destination.mkdir()
@@ -711,24 +931,54 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
         save("prepared")
     previous_stage = data["stage"]
     status["record"] = str(record)
-    if env.exists():
-        env.rename(retained)
+    if not rollback:
+        require(
+            json.loads(record.read_text("utf8")) == data
+            and data["recovery"]
+            == ["rollback.ps1", "-ProjectDir", str(project), "-Record", str(record)],
+            "记录未成功保存",
+        )
+        require(read_copy(folder, data["source_copy"]) == local_changes, "源码备份不完整")
+    status.update(backup_verified=True, backup_id=data["backup_id"])
     try:
-        status["stage"] = "切换程序"
         save("rolling_back" if rollback else "switching")
         status["switched"] = "unknown"
+        if env.exists():
+            env.rename(retained)
+        if local_changes:
+            status["stage"] = "还原核准路径"
+            git(
+                project,
+                "--literal-pathspecs",
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--",
+                *local_changes,
+            )
+            exact(project, head)
+        status["stage"] = "切换程序"
         git(project, "switch", "--detach", "--no-overwrite-ignore", sha)
+        exact(project, sha)
     except Exception:
-        if git(project, "rev-parse", "HEAD") == head and not env.exists():
-            if retained.exists():
-                retained.rename(env)
-            status["switched"] = False
-            save(previous_stage if rollback else "stopped")
+        status["current"] = git(project, "rev-parse", "HEAD")
+        if status["current"] == head:
+            current = changes(project, True)
+            if current == local_changes:
+                if retained.exists() and not env.exists():
+                    retained.rename(env)
+                if env.exists():
+                    status["switched"] = False
+                    save(previous_stage if rollback else "stopped")
+            elif not current and retained.exists():
+                status["switched"] = "partial"
         raise
-    status["switched"] = True
+    status.update(switched=True, current=sha)
     if rollback:
         status["stage"] = "恢复原环境"
         saved.rename(env)
+        restore_copy(project, original)
         # A checkout changes the editable project's build timestamps. Refresh only
         # this distribution, then verify the restored dependencies against the lock.
         status["stage"] = "刷新原项目安装"
@@ -752,6 +1002,10 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
     verify_environment(project, sha, tag[1:])
     status["stage"] = "确认业务数据保留"
     require(snapshot(roots) == manifest, "数据或权限发生变化，请保留备份并核查")
+    require(
+        git(project, "rev-parse", "HEAD") == sha and changes(project, True) == original,
+        "最终源码不符",
+    )
     save("rolled_back" if rollback else "complete")
     print(
         json.dumps(
@@ -761,8 +1015,18 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
                 source_version=version,
                 target=sha,
                 version=tag[1:],
-                backup=str(folder),
-                record=str(record),
+                backup_id=data["backup_id"],
+                current_data_backup=folder.name,
+                stage="10 完成",
+                record_location="BackupRoot/" + folder.name + "/record.json"
+                if not rollback
+                else "原升级记录",
+                switched=True,
+                marker=(
+                    f"ROLLBACK_OK {sha} {data['backup_id']}"
+                    if rollback
+                    else f"UPGRADE_OK {tag} {sha} {folder.name}"
+                ),
                 checks="backup, lock, dependencies, version, stdio, retention",
                 next="重启 Host 后只读查询原任务",
             ),
@@ -795,10 +1059,16 @@ def main() -> int:
                 )
             else:
                 hint += "保持停服，使用返回的 record 路径执行 rollback.ps1 -Record。"
+        elif status["switched"] == "partial":
+            hint += "已部分还原，保持停服，按本次 record.json 执行 rollback.ps1。"
         elif status["switched"] or code in ("RECORD_INVALID", "OLD_ENV_MISSING"):
             hint += "保持停服，保留备份和环境，联系维护者恢复。"
         else:
             hint += "未切换，排除故障后重试。"
+        if detail.startswith(("安全模式", "请核对正式", "含私有内容", "切换会覆盖", "存在特殊")):
+            hint = detail + "。" + hint
+        status.pop("record", None)
+        status.pop("backup", None)
         stream = sys.stdout if sys.argv[2:] == ["--entry"] else sys.stderr
         print(json.dumps(dict(status, code=code, recovery=hint), ensure_ascii=False), file=stream)
         return 1

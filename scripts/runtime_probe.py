@@ -6,6 +6,11 @@ import ssl
 from types import SimpleNamespace
 
 HINTS = {
+    **{
+        f"SCHEMA_{tool}_{field}": f"请核对 {tool}.{field}，应为可选、可空的字符串。"
+        for tool in ("execute_run", "get_run")
+        for field in ("run_id", "thread_id")
+    },
     "IMAGE_CODEC_FAILED": "检查 Pillow 的 PNG 和 JPEG 支持。",
     "HTTP_CLIENT_INIT_FAILED": "检查依赖、证书和 Host 的代理设置。",
     "PROXY_INVALID": "请核对代理模式。",

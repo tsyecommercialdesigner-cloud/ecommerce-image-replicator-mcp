@@ -1,6 +1,10 @@
 # 升级与回滚保留验证
 
-## Windows 日常维护（v0.1.9 候选）
+## Windows v0.1.10 本地候选
+
+正式操作见[更新章节](../MANUAL.md#5-启动排障与更新)。本次三组隔离 Git 克隆分别验证 v0.1.7 默认、v0.1.8 显式关闭覆盖和 v0.1.9 强制升级与回滚。各组测试凭据、任务、成功图、ACL 及新增未决回执保留，真实供应商请求为零。覆盖模式另核对同一文件的两层内容及删除状态。使用候选替身，仅覆盖本地流程。正式发行、真实 Host 和生产未验收。
+
+## 历史操作（v0.1.9）
 
 关闭使用这些项目和状态目录的 MCP 服务，按[手册](../MANUAL.md#5-启动排障与更新)运行一次升级。工具检查占用、实际目录和本地改动，备份后保留旧环境，安装并验证目标。日常出图、绑定和查询无需维护凭据。
 
@@ -11,21 +15,21 @@
 ## v0.1.6 → v0.1.7 → v0.1.6
 
 Windows本地及PR/合入/标签CI保留验证通过。基线 `1459ebd0e4b63de6bc5a75e41458846f7e6dce83`，发布目标 `88ef28e76bdcd2cf7f3738e25e157ff7841a6cb3`。升级前旧任务的.env字节/ACL、索引、工作区、成功产物保留；pending receipt沿原身份恢复，三阶段假提交总数保持2，真实供应商请求0，临时环境清理完成。
-运行 `uv run --no-sync python scripts/verify_upgrade.py --candidate v0.1.7 --baseline v0.1.6` 可复现，先获取相关标签。首次本地升级检查发现旧夹具工具数遗漏12工具，已按新能力标识补齐，不降低旧版断言；修复后的Windows CI通过。
+运行 `uv run --no-sync python tests/upgrade_roundtrip.py --candidate v0.1.7 --baseline v0.1.6` 可复现，先获取相关标签。首次本地升级检查发现旧夹具工具数遗漏12工具，已按新能力标识补齐，不降低旧版断言；修复后的Windows CI通过。
 两种下载包另验证精确790×857恢复、保留7成功图/receipt、重启幂等及代理environment/direct初始化。新本地恢复标记不能交旧版执行；回滚只覆盖升级前旧任务，不混用版本，不删新状态，移除旧版不支持的--proxy-mode参数。
 
 ## v0.1.5 → v0.1.6 → v0.1.5
 
 Windows本地候选及PR/合入/标签CI通过。基线 `b1c1bd1bcdba05ec50ec5e33a83797c90ec5751f`，发布目标 `1459ebd0e4b63de6bc5a75e41458846f7e6dce83`。
 升级前旧任务的.env字节/ACL、工作区、索引和成功产物保留，pending receipt恢复不重复提交；三阶段假供应商提交总数保持2，真实请求0。临时环境已清理。
-运行 `uv run --no-sync python scripts/verify_upgrade.py --candidate v0.1.6 --baseline v0.1.5` 可复现，先获取v0.1.1至v0.1.6标签。
+运行 `uv run --no-sync python tests/upgrade_roundtrip.py --candidate v0.1.6 --baseline v0.1.5` 可复现，先获取v0.1.1至v0.1.6标签。
 此回滚不覆盖新增恢复记录的旧版执行；新指向/retry scope旧版不识别，禁止混用新旧服务执行同一工作区。两种发布包安装后另验证关联恢复准备、幂等/重启绑定和7图保留，见[实际发布记录](releases/v0.1.6.md)。
 
 ## v0.1.4 → v0.1.5 → v0.1.4
 
 2026-10-28，Windows本地候选及PR、合入、标签CI通过。基线 `a77ed089de3031cbefdbd235608b6631a95d3e40`，发布目标 `b1c1bd1bcdba05ec50ec5e33a83797c90ec5751f`。
 测试.env字节/ACL、工作区、旧任务索引、receipt/checkpoint与成功产物保留。已完成任务可查询，pending receipt沿原身份恢复；三阶段假供应商提交总数均为2，没有重复提交或真实收费请求。
-临时安装已清理。运行 `uv run --no-sync python scripts/verify_upgrade.py --candidate v0.1.5 --baseline v0.1.4` 复现，先获取v0.1.1至v0.1.5标签。
+临时安装已清理。运行 `uv run --no-sync python tests/upgrade_roundtrip.py --candidate v0.1.5 --baseline v0.1.4` 复现，先获取v0.1.1至v0.1.5标签。
 源码/wheel隔离安装后也验证初始化失败可见blocked/phase、同一run_id可以恢复，详见[发布记录](releases/v0.1.5.md)。不覆盖实际消费Host或任意未来版本降级。
 
 ## v0.1.3 → v0.1.4 → v0.1.3
@@ -35,7 +39,7 @@ Windows本地候选及PR/合入/标签CI通过。基线 `b1c1bd1bcdba05ec50ec5e3
 `a77ed089de3031cbefdbd235608b6631a95d3e40`。
 隔离测试保留.env字节/ACL、工作区文件/ACL、原任务索引及产物；已完成任务可查询，pending receipt沿原任务恢复。
 三阶段假供应商提交总数均为2，没有重提；真实供应商请求为0。临时安装由finally清理。
-运行 `uv run --no-sync python scripts/verify_upgrade.py --candidate v0.1.4 --baseline v0.1.3`，
+运行 `uv run --no-sync python tests/upgrade_roundtrip.py --candidate v0.1.4 --baseline v0.1.3`，
 须先获取v0.1.1、v0.1.2、v0.1.3、v0.1.4标签；报告在.cache/validation，不能在成员真实安装目录执行。
 发布附件隔离安装和CI链接见[实际发布记录](releases/v0.1.4.md)。不覆盖实际Host跨账号权限切换或任意未来版本降级。
 
@@ -60,7 +64,7 @@ Windows本地候选及PR/合入/标签CI通过。基线 `b1c1bd1bcdba05ec50ec5e3
 MCP的导入与查询通过实际SDK子进程验证；工作流续查使用进程内替身注入，未宣称真实供应商恢复成功。
 
 复现：在开发仓库获取两个正式标签且安装开发依赖后，执行
-`uv run --no-sync python scripts/verify_upgrade.py`。脚本从当前Git对象库创建无共享对象的干净副本，
+`uv run --no-sync python tests/upgrade_roundtrip.py`。脚本从当前Git对象库创建无共享对象的干净副本，
 先核对标签完整SHA，再依次安装；不读取维护者真实.env或修改Host。
 所有生成环境放在仓库.cache下，成功或失败均清理，仅保留脱敏报告：
 
@@ -74,7 +78,7 @@ Windows CI增加同一检查并随原有evidence artifact归档；CI结果以相
 ## v0.1.3交付补充
 
 2026-10-28已对v0.1.2→发布目标f437164d10a8a7dd7fd21bd85ee1deccf7b4533e→v0.1.2通过相同保留验证；Windows PR/合入及标签CI均执行。
-`uv run --no-sync python scripts/verify_upgrade.py --candidate v0.1.3`可在维护副本复现，须先获取v0.1.2/v0.1.3标签。
+`uv run --no-sync python tests/upgrade_roundtrip.py --candidate v0.1.3`可在维护副本复现，须先获取v0.1.2/v0.1.3标签。
 测试.env内容/ACL、旧已完成及待完成任务、业务文件、原产物和索引保留，沿原task_id恢复而不重复POST。
 不承诺v0.1.3新建null选项任务或新修订可由旧版执行；回滚保留新增数据，必要时升回恢复。
 实际CI、附件和安装结果见[发布记录](releases/v0.1.3.md)。
