@@ -29,6 +29,10 @@ jobs:
         run: python scripts/ci_policy.py
   checks:
     needs: plan
+    # The published manual links to the main and release validation jobs.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       windows: ${{ steps.report.outputs.windows }}
       linux: ${{ steps.report.outputs.linux }}

@@ -42,6 +42,8 @@ def test_parse_without_execution(tmp_path):
 @pytest.mark.contract
 @pytest.mark.parametrize("bad", ["json", "dir", "cli", "profile", "link", "mode", "version"])
 def test_bad_examples(monkeypatch, bad):
+    # The standalone manual gate verifies live provenance once, outside these fixtures.
+    monkeypatch.setattr(c, "published", lambda *args: None)
     monkeypatch.setattr(c, "parse_shell", lambda *a: None)
     text = (ROOT / "MANUAL.md").read_text("utf8")
     before, after = {
@@ -110,6 +112,7 @@ def test_topology(tmp_path):
 @pytest.mark.contract
 def test_maintenance_examples(monkeypatch):
     # Parameter checks run on syntax-checked text. No example is ever invoked.
+    monkeypatch.setattr(c, "published", lambda *args: None)
     monkeypatch.setattr(c, "parse_shell", lambda *a: None)
     text = (ROOT / "MANUAL.md").read_text("utf8")
     for before, after in [
