@@ -136,15 +136,6 @@ def test_routes_and_diff(tmp_path, monkeypatch):
         assert push("main", old)["scope"] == "regular"
     assert (
         policy.plan(
-            "pull_request",
-            {"pull_request": {"base": dict(ref="main", sha=base), "merge_commit_sha": head}},
-            "",
-            head,
-        )["level"]
-        == "main"
-    )
-    assert (
-        policy.plan(
             "merge_group",
             {"merge_group": dict(base_ref="refs/heads/main", base_sha=base, head_sha=head)},
             "",
@@ -159,6 +150,29 @@ def test_routes_and_diff(tmp_path, monkeypatch):
     (tmp_path / "code.py").touch()
     head = commit()
     assert push("dev", base)["scope"] == "regular"
+
+
+def test_pr_merge_inputs(monkeypatch):
+    base, source, merge = "a" * 40, "b" * 40, "c" * 40
+    monkeypatch.setattr(policy, "git", lambda op, *_: f"{base} {source}" if op == "show" else merge)
+    monkeypatch.setattr(policy, "changed", lambda *_: ["src/module.py"])
+    pr = dict(base=dict(ref="main", sha=base), head=dict(sha=source))
+    event = dict(number=12, pull_request=pr)
+    ref = "refs/pull/12/merge"
+    for snapshot in (None, "e" * 40, merge):
+        pr["merge_commit_sha"] = snapshot
+        assert policy.plan("pull_request", event, ref, merge)["level"] == "main"
+    for bad_ref, sha in (("refs/pull/13/merge", merge), (ref, source)):
+        with pytest.raises(ValueError):
+            policy.plan("pull_request", event, bad_ref, sha)
+    for field in ("base", "head"):
+        with pytest.raises(ValueError):
+            policy.plan(
+                "pull_request",
+                dict(number=12, pull_request={**pr, field: dict(ref="main", sha="d" * 40)}),
+                ref,
+                merge,
+            )
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Git for Windows layouts")

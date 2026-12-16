@@ -53,25 +53,30 @@ def changed(base, head="HEAD"):
 
 
 def plan(event, payload, ref, head):
+    if not re.fullmatch("[0-9a-f]{40}", head) or head != git("rev-parse", "HEAD"):
+        raise ValueError("Wrong checkout")
     if event == "push" and ref in {"refs/heads/dev", "refs/heads/main"}:
         target = ref.split("/")[-1]
         base = payload.get("before") or ""
         expected = payload["after"]
     elif event == "pull_request" and payload["pull_request"]["base"]["ref"] == "main":
         target = "main"
-        base = payload["pull_request"]["base"].get("sha") or ""
-        expected = payload["pull_request"]["merge_commit_sha"]
+        pr = payload["pull_request"]
+        base = pr["base"]["sha"]
+        # The opened webhook can precede creation of the synthetic merge commit.
+        # Verify the actual merge ref and both inputs, independent of that snapshot.
+        if ref != f"refs/pull/{payload['number']}/merge" or git(
+            "show", "-s", "--format=%P", "HEAD"
+        ).split() != [base, pr["head"]["sha"]]:
+            raise ValueError("Wrong PR merge inputs")
+        expected = head
     elif event == "merge_group" and payload["merge_group"]["base_ref"] == "refs/heads/main":
         target = "main"
         base = payload["merge_group"].get("base_sha") or ""
         expected = payload["merge_group"]["head_sha"]
     else:
         raise ValueError("Unsupported event")
-    if (
-        head != expected
-        or not re.fullmatch("[0-9a-f]{40}", head)
-        or head != git("rev-parse", "HEAD")
-    ):
+    if head != expected:
         raise ValueError("Wrong checkout")
     paths = changed(base, head)
     docs = bool(paths and set(paths) <= DOCS and (ROOT / "scripts/check_manual.py").is_file())
