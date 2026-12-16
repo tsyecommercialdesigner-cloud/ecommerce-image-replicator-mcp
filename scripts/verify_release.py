@@ -26,7 +26,9 @@ def require(condition):
 
 
 def request(path, binary=False, missing=False):
-    headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json"}
+    # Actions ZIP redirects require the API media type, even for a binary response.
+    asset = binary and path.startswith("releases/assets/")
+    headers = {"Accept": "application/octet-stream" if asset else "application/vnd.github+json"}
     req = urllib.request.Request(
         "https://api.github.com/repos/" + REPO + "/" + path, headers=headers
     )
