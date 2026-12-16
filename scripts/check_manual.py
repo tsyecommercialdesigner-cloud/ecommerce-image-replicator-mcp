@@ -13,6 +13,7 @@ from pathlib import Path
 import verify_release as vr
 import yaml
 from check_secrets import PATTERNS
+from ci_policy import bash_path
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = "ecommerce-image-replicator"
@@ -38,16 +39,11 @@ def parse_shell(lang, code, line):
         command = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", PS]
         code = json.dumps([code])
     else:
-        bash = (
-            str(Path(shutil.which("git")).parents[1] / "bin/bash.exe")
-            if os.name == "nt"
-            else "bash"
-        )
         shell = shutil.which("zsh") if lang == "zsh" else None
         if lang == "zsh" and not shell:
             need(os.name == "nt", line, "Zsh 依赖")
             print("Windows: Zsh examples checked for Bash-compatible syntax only")
-        command = [shell or bash, "-n"]
+        command = [shell or bash_path(), "-n"]
         if shell:
             command.insert(1, "-f")
     env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")}
