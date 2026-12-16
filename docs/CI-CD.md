@@ -1,106 +1,34 @@
-# 分阶段 CI、候选验收与单一发布入口
+# 分层 CI 与受控发布
 
-维护及远端验收日期：2026-11-14。分阶段工作流已合入main，完整验收、候选产物复用和main确认已实际通过，记录见第6节。受控CD尚未在线执行，本次没有发布。既有 v0.1.7 及更早发布的目标、标签和附件保持不变。
+## 迁移状态
 
-## 1. 触发与分工
+本节描述目标配置。远端规则、合并队列、检查来源及发布环境待授权核实，历史确认记录见下文。切换期间暂停发布。
 
-| 阶段 | 实际入口 | 执行与结果 |
-|---|---|---|
-| feature/* → dev | ci.yml，pull_request | 根据改动分为 docs/light/full；固定最终检查名 `CI gate` |
-| 合入 dev / 推送 feature | 无 push 工作流 | 不重复 PR CI，不执行 CD |
-| dev → main 发布 PR | ci.yml，pull_request | 完整 Windows/Linux 验收；Linux 保存刚完成安装验证的候选产物 |
-| 合入 main | ci.yml，push | 查关联已合并 dev PR，校验候选来源/摘要与完整 Git tree；相同则复用，缺失/不符则完整验收并生成新候选 |
-| 验收或发布后文档回填 | dev → main PR，预先加 `delivery-docs` 标签 | 只有分类确实为纯文档才轻检查；合入 main 同样轻检查，不生成新发行物或发布 |
-| 正式发布 | release.yml，workflow_dispatch | 只能选 main；输入 tag 与 main_run_id，使用 release 环境及单一发布并发组，发布已确认的原字节 |
+功能分支经评审向 dev 提 PR，不创建常规 CI。dev 推送只跑单元和组件，失败暂停推进。main 的 PR、适用合并队列及合入推送分别验证契约与集成，必需检查为指定来源的 `quality`。保持单人维护和 Agent 评审，不要求外部批准，不绕过门禁。全量验收和 CD 仅走授权发布入口。
 
-不使用标签 push、Release 事件、workflow_run 或 pull_request_target 自动发布。Reusable `validate.yml` 只有 workflow_call，不构成第二个发布入口。PR 的 token 只读，不接触供应商密钥；只有正式发布 job 获得 contents:write。
+| 入口 | 迁移与核对 |
+|---|---|
+| ci.yml | 取消 `delivery-docs` 标签分流和 full、reuse、confirm 路径。dev 不等待旧 PR 作业，main 先验证失败和修复再启用 quality |
+| validate.yml | 从分支完整验收改为 release.yml 专用只读验收。旧 release-candidate 与 verified-release 不再供新流程消费 |
+| release.yml | 从同批次验证读取冻结产物，不再按 main 运行下载旧候选。检查定义提交、目标提交、双重证据与资产 |
 
-单人维护的评审由维护者本人、Agent 与 CI 协作完成，不要求其他人批准。Agent须记录实际评审的内容与问题；自动检查成功不替代评审或当前授权。
+先确认 dev 不再依赖旧 PR 检查。首个迁移 PR 遵守实际保护，需要过渡时让旧 CI gate 汇总同一验证结果。核对远端质量门禁后才移除兼容检查。迁移失败暂停合入，用受审 PR 恢复可用工作流并按授权恢复配套规则，禁止直接解除保护放行。
 
-## 2. 按改动检查
+## 本地复现与结果
 
-`scripts/ci_policy.py` 负责分类及阶段判断，`scripts/ci_checks.py` 执行轻检查：
+锁定开发环境后运行 `uv run --no-sync python scripts/check.py`（默认 dev），或追加 `--level main`、`--level release`。本地 release 不创建标签或发布。开发层覆盖单元和组件，主分支层覆盖契约及隔离 stdio 集成。全量入口独立收集全部测试。CI 计划日志给出事件、基线、目标 SHA、PR 头、理由和链接，平台报告记录测试数、命令、退出码及耗时。空套件、全部跳过或检查取消都不能满足门禁。
 
-- docs：Markdown链接、代码围栏、JSON示例、适用JSON/TOML配置解析、diff格式及秘密扫描。检查已删除文件的引用时，仍以当前存在内容为准；完整发布验收会解析所有版本化文档。
+仅完整差异全部属于根 README.md、MANUAL.md 且校验器有效时才用 `--scope docs`。以合并候选和基线或推送前后两端为准，删除与改名旧路径同样参与判断。缺基线或混改使用当前层常规范围，目标 SHA 不明直接失败。发布层忽略裁剪。PR 评审须看当前 dev 提交的集成结果，禁止功能分支直入 main。队列、候选与推送各自核验。
 
-本地链接还必须出现在Git交付清单中，避免开发机上存在但干净checkout缺失的私有brief掩盖断链。测试清理仅限工作区.cache内的临时目录，Windows Git只读对象可清除只读位后重试；真实ACL/占用失败仍报错，不将清理失败吞掉。
-- light：代码/测试改动运行变更Python文件的ruff格式与lint、src类型检查、基础契约/stdio测试及相关模块测试。network、diagnostics、images有明确映射；共享控制流、测试fixtures或无法确定依赖影响时保守运行完整测试集，但不因此重复构建/审计/发布。
-- full：脚本、工作流、锁、依赖/构建配置、未知文件类型及安装/Host行为改动，走完整验收。文档中修改安装命令、指定Shell/Python代码或MCP配置也升级为full。`delivery-docs` 标签不能把代码或安装命令改动降级。
+## 第四层与恢复
 
-完整验收包括共享质量门禁、全部测试、文档、工作流actionlint、依赖审计、wheel/sdist构建及两种包的隔离无开发依赖stdio检查。Windows另跑原有升级/回滚保留验证。所有业务API使用替身或不调用；不读取真实业务工作区和凭据。
+仅在官方仓库的 main 手动运行 Release。提供 tag、target_sha（完整提交）与 main_run_id（同提交 push 的 CI），先确认环境 release 仅允许 main 且需要授权。publish 默认关闭。只读计划查版本、锁、历史、标签和 quality。validate 执行全套 Windows/Linux、依赖审计、覆盖率及 Windows 历史升级。Linux 构建一次，两平台按相同 artifact ID 下载校验、空缓存安装并从源码外探测。受保护作业仅运行调度提交的发布脚本，拥有 contents 写和 actions 读权限。
 
-API文档引用的2026-10-20外部历史验证归档不随仓库交付。文档检查对现有文档/目标的精确白名单输出“未在本地检查”，不伪称归档存在；新链接及同名链接出现在其它文档时仍按普通断链处理。不放宽为忽略整个validation目录。
+release-evidence.json 格式 1 保存 repository、tag、version、target、artifact_id、packages、manifest_sha256、main 和 release。各次验证记录 workflow、event、run_id、attempt、sha、job_id、job。main 绑定目标，release 绑定流程定义，成功作业名为 “validate / verify 目标SHA 清单摘要”。包列表按名称升序，字段 name、size、sha256，键排序的紧凑 UTF-8 JSON 无末尾换行，取 SHA-256。证据自身由附件摘要独立核对。
 
-## 3. 候选与 main 合并确认
+草稿续发用相同三个参数，并在 draft_id 填入原草稿数字 ID（首次留空）。仅有推送权限的作业能[完整列出草稿](https://docs.github.com/en/rest/releases/releases#list-releases)，在受保护环境按 ID 再核对唯一草稿。获得公开授权后才选 publish。重读原验证尝试、草稿说明及同批冻结包，禁止重建或覆盖。冻结包过期或草稿不完整时暂停，保留原件并核对冲突，另经授权安排新批次。公开状态不明时先只读查标签、Release 和全部附件，禁止直接重试。已公开内容只允许后续修正版处理。
 
-逻辑候选名为 `release-candidate-<run_attempt>`，保留30天。载荷包含wheel、sdist、candidate.json。清单记录仓库、PR编号/head SHA、实际测试checkout SHA/tree、run ID/attempt、版本、Python/uv、锁摘要和两包SHA256。
-
-构建发行包时禁用uv自动生成输出目录的.gitignore，防止构建辅助文件混入候选清单；候选仍严格只接受两个发行包与candidate.json，不能通过扩大白名单掩盖额外文件。此问题由首次dev→main候选记录步骤实际检出，失败运行未产生可发布候选。
-
-main查找本次合并的同仓库dev PR及其成功CI，只下载对应head和attempt的候选；核对工作流路径、运行结论、归档SHA256、扁平文件白名单、包摘要、PR身份及完整tree。拒绝过期/重复条目、额外文件、符号链接、路径穿越和篡改。
-
-GitHub API权限或服务故障若连关联PR/运行来源也无法读取，则直接令确认失败，交操作者处理；不把权限拒绝伪装成验证通过或修改凭据绕过。已定位候选的缺失、格式/摘要问题可回退完整验收，不能复用损坏的下载内容。
-
-当前项目使用静态版本的hatchling构建，不依赖merge commit SHA。测试checkout与main SHA可以不同，完整tree一致时可复用包；发现动态版本、VCS版本或构建hook时不走该快速复用路径。该策略有意保守：任何tree差异、候选缺失/过期或无法核实的构建输入都回退完整验收。不能仅凭源码目录相同或缓存命中复用。
-
-main确认后生成 `verified-release-<run_attempt>`，包含：
-
-1. 原wheel、sdist、candidate.json（字节不变）。
-2. confirmation.json，绑定实际main目标、tree、main运行ID/attempt及candidate.json摘要。
-3. SOURCE_COMMIT，指实际main发布目标；candidate.json另保留最初构建checkout。
-4. SHA256SUMS，覆盖其余五个文件。
-
-确认不会重建包，也不会执行下载包中的脚本。新式未来Release共六个附件；不补写或替换既有Release的四个历史附件。
-
-## 4. 维护者发布步骤
-
-1. 在feature分支完成变更和评审，经PR进入dev，可继续积累其它功能。
-2. 发布前在dev准备版本和锁、`docs/releases/vX.Y.Z.md`候选说明，经dev → main PR完成完整验收。
-3. 合并后等main的CI gate成功。找到含verified-release的main CI run ID；纯文档回填的run不能用来发版。候选过期时重新运行main完整确认流程，不使用缓存或本地重打包替代。
-4. 明确授权实际发布后，在GitHub Actions的Release中选择main，填写tag与main_run_id，执行workflow_dispatch。GitHub CLI等价命令如下（示例版本和run ID必须替换为本次真实值，不可重用已发布版本）：
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$Tag = Read-Host '输入本次已验收的正式版本标签'
-$MainRunId = Read-Host '输入成功 main CI 的运行 ID'
-gh workflow run release.yml --repo tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp --ref main -f "tag=$Tag" -f "main_run_id=$MainRunId"
-if ($LASTEXITCODE -ne 0) { throw '发布调度失败；先查询运行记录，不盲目重复提交。' }
-```
-
-5. 发布任务核对成功main运行、attempt、目标tree、版本和来源，确认目标为当前main历史中的提交。已有标签必须指向该目标；不存在时由gh在已验证目标上创建。先准备草稿，仅上传缺失附件；远端已有附件摘要不一致立即停止，禁止clobber。
-6. 六个远端附件摘要全部匹配后，同一受控任务才将草稿正式发布。已公开版本再次请求会拒绝，不能覆盖；失败后先查Actions和草稿状态，相同输入的重跑只补齐已核验草稿的缺项。已有草稿目标不符或附件多出也拒绝。
-7. 按实际发布结果回填README、MANUAL和发布记录，仍经feature → dev，再以带delivery-docs标签的dev → main PR轻检查合入。不要再跑一次CD；保留标签与发布包。
-
-release环境保持现有受控配置，不要求额外他人审批；环境若已有与单人维护冲突的保护，由维护者授权调整。远端规则不是YAML文件能自行改变的。
-
-## 5. 本地验证与证据范围
-
-在现有开发环境中运行，无需设置真实API Key：
-
-```powershell
-uv run --no-sync python -m pytest tests/test_ci_policy.py -q --basetemp=.cache/ci-policy-tests
-uv run --no-sync python scripts/ci_checks.py docs --all --base HEAD
-uv run --no-sync python scripts/check.py
-go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=
-uv build --no-sources --out-dir .cache/ci-local-dist
-uv run --no-sync python scripts/verify_candidate_install.py .cache/ci-local-dist
-```
-
-测试覆盖分类、PR方向、文档回填、相同tree复用、候选缺失回退、来源/摘要/确认篡改、危险归档、已发布版本保护和草稿部分上传后的续传。GitHub API与发布操作在离线测试中使用替身，不实际创建标签/草稿/Release。
-
-固定检查名为CI gate。是否启用远端保护必须核对实际设置；当前状态见第6节。即使远端不强制保护，本项目仍按用户授权执行PR、对应CI及Agent评审，不把取消保护当作跳过验收或直接开发main的授权。
-
-2026-11-14远端验收：[PR #21](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/pull/21)的最终提交`7facebadda1fc6cd5ec21320beb5aa92c5adfb61`通过[Windows/Linux CI及CI gate](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/43549891351)，已记录对应提交的Agent评审并合入dev（`fff518420d2389152b1b66f66fcaf7b62499bfba`）。合并tree与受验提交一致，dev未重复触发push CI。前两次失败实际使gate失败；修复了版本化文档链接检查、Windows只读Git测试文件清理及opentelemetry-api安全补丁，没有跳过门禁。
-
-历史保护记录：本机gh确认当前账号有仓库admin权限；先前403属于GitHub集成通道。当时main/dev曾要求PR及GitHub Actions（app_id 15368）的CI gate，批准人数0，管理员也受保护。此配置随后按用户明确授权取消，不能将本段历史配置视为当前保护状态。
-
-本地质量与安装验证不等于远端GitHub事件/权限验证；合入时仍需实际核对PR、main和手动发布的权限、artifact下载及保护环境。参考GitHub官方的[可复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)、[Artifact接口](https://docs.github.com/en/rest/actions/artifacts)与[触发事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)。
-
-[PR #22](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/pull/22)的纯文档路径暴露了空依赖缓存导致setup-uv结束步骤失败的问题，CI gate正确阻止合并。修复后，docs模式不运行setup-uv或安装依赖，仅使用系统Python标准库；light模式仍安装锁定依赖。最终提交`e350bc2750133cef7536c4bb4a52de751c2a45a6`通过[完整Windows/Linux CI](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/43550543660)及Agent评审，并在当时已启用的PR/CI保护下正常合入dev。后续[PR #23轻检查](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/43550888023)实际确认scoped和CI gate成功、full跳过。
-
-2026-11-14早期本地验证快照：完整质量门禁309通过、1项平台跳过，ruff/mypy/秘密扫描通过；随后补充的真实Git内容树回归随CI专项54项一起通过。actionlint1.7.7检查通过（未启用额外shellcheck/pyflakes工具），全库文档解析、wheel/sdist隔离安装及stdio通过。当时基线的v0.1.6升级/回滚旧任务保留验证通过，假提交总数保持2，真实供应商请求0；这些本地结果不替代第6节后续实际远端验收。证据在本地.cache/ci-quality-final.log、ci-install.log、ci-upgrade-check.log与.cache/validation/；临时安装环境已删除。
-
-## 6. main验收、产物复用与分支同步实测
+## 历史记录 · main验收、产物复用与分支同步实测
 
 以下提交标识是2026-11-14本轮操作的验收快照，后续文档合并会产生新的分支提交。
 

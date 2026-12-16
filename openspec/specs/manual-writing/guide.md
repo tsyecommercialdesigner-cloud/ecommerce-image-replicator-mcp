@@ -2,6 +2,14 @@
 
 规范性要求见 [manual-writing 主规范](spec.md)；本指南提供详细说明与参数化示例。
 
+## 手册写入与校验
+
+1. **写入前**　按[手册主规范](spec.md#requirement-手册写入前阅读与写后复核)完整读取两份文件，按创建、局部修改、重写或回填确定适用项。写入前提醒示例为“请先完整阅读 openspec/specs/manual-writing/spec.md 和 openspec/specs/manual-writing/guide.md，写后运行项目手册校验”。覆盖或重写时提示保留必需章节，回填时提示核对真实标签、完整 SHA 和验收记录。宿主接入见[工程指南](../engineering-practices/guide.md#手册写入-hook-的接入与验收)。
+2. **编写时**　逐项对照本指南与当前实现。区分待发布、已发布和已实测，不适用项写明理由，未验证项说明范围和原因。
+3. **写入后**　对完整手册运行项目提供的可复现命令，例如 `python scripts/check_manual.py MANUAL.md`。消费项目须在项目指令中填写真实命令、环境及依赖。检查必需章节及非空内容、格式与链接、命令和配置示例语法、敏感信息、安装与升级回滚入口、适用平台与 Host、版本和标签的一致性。只解析示例，不执行手册中的任意代码。失败返回非零并定位文件、章节或行号，列明规则与修复建议，敏感值脱敏。
+4. **语义审查**　对照真实入口、配置和发行证据核查可操作性。核对 stdio 启动入口、Host 配置、协议发现和私有状态保护。Git 安装须检查 [升级与回滚](#升级与回滚)三种独立调用、脚本路径、参数、结果标志与恢复指引，拒绝以手写切换脚本替代正式工具。 发布前允许规范明确的待确认占位，发布后回填须比对正式标签、完整源 SHA、适用资产摘要及验收范围，不能将缺少证据的结果写成通过。
+5. **提交前**　对照待提交差异确认校验与语义审查覆盖最终内容，记录命令、退出码、结论和未验证项。必需检查失败或缺失时先修复再复验。提交后的 CI 独立运行同一校验器。
+
 ## 首次发布前一致性核对
 
 MANUAL.md 起草完成后、首次发布前，逐项对照本分类的 [主规范](spec.md) 和本指南，结合项目实际核对适用章节、安装与升级命令、配置、验证及限制。记录每项通过、已修正、不适用及理由或未验证及原因，并保留检查依据；发现缺失、冲突或错误须修正并复核，未解决的适用项阻断发布。尚未产生的 Release 信息、最终 SHA 和发布后验收按下节标记待确认并登记回填，不冒充已验证，也不因此单独阻断发布。
@@ -10,7 +18,7 @@ MANUAL.md 起草完成后、首次发布前，逐项对照本分类的 [主规�
 
 每次发布前，在发布候选中的 README.md 和 MANUAL.md 更新目标版本及安装、升级命令，核对包版本、适用锁文件与预期标签，使标签内手册对应目标版本。预期标签尚未发布时注明状态；不能预知的安装与升级 SHA 使用明确占位符并说明相关命令暂不可执行。发布和验收尚未发生时标记待确认，不将尚未产生的事实作为单独的发布阻断项。
 
-发布成功后，优先按单手册流程根据实际记录回填 MANUAL.md：填写 Release 信息、产物来源完整 SHA、适用摘要和验收范围，依据真实标签和完整 SHA 同时回填并核对安装及升级命令、版本和链接；保留未验证的宿主或平台状态。发布失败或结果未知时不得填成已发布。区分发行提交与后续文档提交，不改写已发布标签或资产；标签内手册不会自动包含回填，必要时在 Release 说明链接更新后的手册。从 dev 建立仅修改 MANUAL.md 的回填分支，分别检查两个 PR 相对目标分支的差异，依次经 feature → dev → main；完成前暂缓其他新功能合入 dev。其他文档需更新时另行处理；不满足单手册条件时按[工程规范](../engineering-practices/spec.md#requirement-分阶段验证与单次发布)执行。回填按现有授权及 PR/CI 流程完成，并报告完成情况。
+发布成功后，优先按单手册流程根据实际记录回填 MANUAL.md：填写 Release 信息、产物来源完整 SHA、适用摘要和验收范围，依据真实标签和完整 SHA 同时回填并核对安装及升级命令、版本和链接；保留未验证的宿主或平台状态。发布失败或结果未知时不得填成已发布。区分发行提交与后续文档提交，不改写已发布标签或资产；标签内手册不会自动包含回填，必要时在 Release 说明链接更新后的手册。从 dev 建立仅修改 MANUAL.md 的回填分支，分别检查两个 PR 相对目标分支的差异，依次经 feature → dev → main；完成前暂缓其他新功能合入 dev。其他文档需更新时另行处理；不满足单手册条件时按[工程规范](../engineering-practices/guide.md#分层持续集成与安全强制升级工程规范)执行。回填按现有授权及 PR/CI 流程完成，并报告完成情况。
 
 ## 1. 定位与适用范围
 
@@ -161,41 +169,33 @@ if ($LASTEXITCODE -ne 0) { throw 'MCP 服务退出失败，请检查 stderr。' 
 
 ### 升级与回滚
 
-先停止 Host 管理的实际 MCP 子进程，核对仓库 origin 与目标发布记录，记录当前完整 SHA。保留成员 `.env`、其访问权限和私有数据；需要备份时放在私有位置，不进入 Git。工作区有本地源码改动或未跟踪冲突时停止，让成员先处理，不能强行覆盖。
+适用于 Git 标签安装的本地服务。手册只给出准备事项、安全升级、强制升级及回滚三种调用、结果判读和恢复指引。不得内嵌 Git 切换、依赖同步或协议验证的 PowerShell 实现。工具职责及顺序见[正式升级工具](../engineering-practices/guide.md#mcp-server-升级工具)。
+
+**准备**　列出官方维护仓库、固定维护提交、支持的起始版本、工具依赖及来源校验方式。在安装根外取得同版四个脚本及锁定依赖，保留到回滚验收完成。说明如何停用 Host 自动拉起、等待任务结束、确认真实工作区和状态目录，以及备份位置、空间、权限与迁移限制。原目录无 Git 元数据时走单独迁移流程。
+
+以下为 PowerShell 7 接口示例。消费项目须替换占位符，给出已验证的真实命令。升级和回滚按需分别调用，禁止连续执行。
+
+**升级**　从正式 Release 独立取得目标标签和完整 SHA。工具自动执行预检、备份、切换安装、锁与依赖核对、独立版本核验及 MCP 发现。
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$ProjectDir = '<existing_clone_absolute_path>'
-$TargetTag = '<release_tag>'
-$ExpectedCommit = '<release_full_commit_sha>'
-if ($ExpectedCommit -notmatch '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$') { throw '请填写 Release 的完整提交 SHA。' }
-git check-ref-format "refs/tags/$TargetTag"
-if ($LASTEXITCODE -ne 0) { throw '目标标签格式无效。' }
-$Changes = @(git -C $ProjectDir status --porcelain --untracked-files=all)
-if ($LASTEXITCODE -ne 0) { throw '无法检查仓库状态。' }
-if ($Changes.Count -gt 0) { throw '存在本地改动，请先保留并处理。' }
-$PreviousCommit = git -C $ProjectDir rev-parse --verify 'HEAD^{commit}'
-if ($LASTEXITCODE -ne 0) { throw '无法记录当前版本。' }
-Write-Host "更新前提交：$PreviousCommit"
-git -C $ProjectDir fetch --no-tags origin "refs/tags/${TargetTag}:refs/tags/${TargetTag}"
-if ($LASTEXITCODE -ne 0) { throw '目标标签获取失败或本地标签冲突；请核对来源。' }
-$TargetCommit = git -C $ProjectDir rev-parse --verify "refs/tags/${TargetTag}^{commit}"
-if ($LASTEXITCODE -ne 0) { throw '无法解析目标标签。' }
-if ($TargetCommit -ine $ExpectedCommit) { throw '标签提交与 Release SHA 不一致，停止升级。' }
-git -C $ProjectDir switch --detach --no-overwrite-ignore "refs/tags/$TargetTag"
-if ($LASTEXITCODE -ne 0) { throw '版本切换失败；保留现有配置并停止。' }
-$ActualCommit = git -C $ProjectDir rev-parse --verify 'HEAD^{commit}'
-if ($LASTEXITCODE -ne 0 -or $ActualCommit -ine $ExpectedCommit) { throw '切换后提交核验失败，停止后续步骤。' }
-Write-Host "已切换至：$ActualCommit"
+pwsh -NoProfile -File '<维护目录>\scripts\upgrade.ps1' -ProjectDir '<安装根>' -Tag '<正式标签>' -ExpectedCommit '<目标完整SHA>' -BackupRoot '<私有备份根>' -Workspace '<业务工作区>'
 ```
 
-切换前已核对目标 SHA；切换成功后，按新版本重新执行对应锁定依赖安装及必要构建，合并新增配置字段并验证协议，再重启服务；任一步失败都不得启动残留旧构建。`--no-overwrite-ignore` 用于拒绝覆盖包括私有文件在内的已忽略文件；此流程不使用 `pull` 自动跟随默认分支，也不执行 `reset --hard`、`clean -fdx` 或清空目录。
+默认遇到已跟踪改动即停。单列强制升级示例，在同一命令追加 `-Overwrite`，仅允许替换已验证备份的非敏感已跟踪改动。两种模式都核验同一提交的主分支与全量验证证据及附件，禁止覆盖冲突、私有文件或新增任务。
 
-回滚切换到已记录且验证过的旧标签/完整 SHA（可用相同 `git switch --detach --no-overwrite-ignore '<previous_commit>'`），随后重新锁定安装、构建和验证，不仅切换源码。手册说明数据迁移的兼容限制；版本管理不等于业务数据备份，不能承诺任意版本均可无损回滚。
+只有退出码为 0 且 `UPGRADE_OK` 后的标签、完整 SHA 与备份 ID 匹配才可重启 Host。核对 Host 实际加载的进程、版本与关键功能。协议发现通过不能证明现用 Host 已更新。
+
+**恢复**　遇到 `UPGRADE_FAILED`、非零退出或结果缺失时停止。切换前按提示排除占用、修正路径或重新备份。已切换时保持服务停用，按[失败停止与恢复](../engineering-practices/guide.md#失败停止与恢复)核对本次清单和数据兼容性。仅在确认可恢复时执行以下命令。
+
+```powershell
+pwsh -NoProfile -File '<维护目录>\scripts\rollback.ps1' -ProjectDir '<安装根>' -Record '<本次备份清单绝对路径>'
+```
+
+退出码为 0 且 `ROLLBACK_OK` 对应原完整 SHA 和本次备份 ID 后，方可重启并复核原版本。回滚失败、数据不兼容或状态不明时保留现场与备份，按项目给出的人工恢复流程处理。
 
 ### 共同验收
 
-在独立临时目录从仓库的目标版本 clone，完成安装、必要构建、配置加载与协议检查，再验证升级/回滚保留测试 `.env` 的内容和权限。不得借用开发机的环境、全局或祖先 `node_modules`、`NODE_PATH`；网络/凭据不足时记录失败或未验证，不能只凭脚本解析通过宣称安装成功。安装、构建、启动、协议和真实业务调用分别报告。
+在独立临时目录从仓库的目标版本 clone，完成安装、必要构建、配置加载与协议检查，再按[工具验收](../engineering-practices/guide.md#工具验收)验证真实升级与回滚入口，核对测试 `.env` 的内容和权限。不得借用开发机的环境、全局或祖先 `node_modules`、`NODE_PATH`；网络/凭据不足时记录失败或未验证，不能只凭脚本解析通过宣称安装成功。安装、构建、启动、协议和真实业务调用分别报告。
 
 ## 4. 项目 .env 与凭证管理
 
@@ -400,7 +400,7 @@ CLI 示例必须来自当前安装 CLI 的帮助或对应版本的官方文档�
 2. **项目初始化**：写明实际 GitHub clone 地址、通过 CI 的发布标签及完整 SHA，clone 自动创建项目目录；分别给 Python 锁定运行安装、Node 源码安装及必要构建，检查失败和入口缺失。需要密钥时从空值 `.env.example` 安全创建私有文件，保留已有配置，不运行新项目脚手架或默认设置全局变量。
 3. **可用性测试**：交付实际存在的本地检查脚本、完整命令、超时、退出码与预期输出。按所用协议版本验证初始化或请求元数据、兼容行为与适用能力发现；契约、行为验收及业务调用分别报告，注明副作用和未验证项。
 4. **客户端配置**：对五项本地 stdio 清单逐项给出完整配置和操作步骤或不适用原因；每个适用 Host 的添加、保存、启用、发现与绑定流程都要完整。不附 Host 配置文件的目录或快捷打开命令，不提供 HTTP/代理接入分支。
-5. **启动排障**：给与模板一致的 uv `--no-sync` 或绝对路径 node 命令，启动不拉代码、不安装或构建；解释 stdio、stderr 与配置失败。提供按发布版本更新、重装锁定依赖/构建、协议复验和回滚步骤，保留 `.env` 与私有数据。
+5. **启动排障**：给与模板一致的 uv `--no-sync` 或绝对路径 node 命令，启动不拉代码、不安装或构建；解释 stdio、stderr 与配置失败。提供[升级与回滚](#升级与回滚)的正式工具调用及结果判读，保留 `.env` 与私有数据。
 6. **文件清单**：区分已跟踪源码/锁/CI 配置与本机生成的依赖和构建输出；列出真实 GitHub 仓库、Release/版本和运行入口。仅在明确提供 ZIP 时列白名单、打包命令及位置，不能把 ZIP 当作必需安装步骤。
 7. **资源清单**：从当前源码和发现结果列出 Tools、Prompts、Resources/模板的名称、功能、类型、参数、必填项、默认值、枚举、返回结构和调用示例，并核对规范/契约；未实现需求记录差异，没有的类别写“无”。
 8. **功能说明**：按实际使用流程给出输入准备、步骤、调用、输出、轮询/下载及边界，对应需求与验收标准；不沿用其他项目的能力名称、固定数量或把计划功能写成已可用。
@@ -412,6 +412,7 @@ CLI 示例必须来自当前安装 CLI 的帮助或对应版本的官方文档�
 | 对象/方式 | 必须可取得的内容 |
 |---|---|
 | GitHub 开发仓库 | 源码、元数据与锁、运行时/构建/测试配置、测试和安全示例、共享规范与契约、所选 Agent 约定、两份指南、`.gitignore`、`.github/workflows/`、README/MANUAL、运行 assets/许可证、无秘密的模板及实际检查脚本。 |
+| 本地 Git 安装维护 | [四个正式工具](../engineering-practices/guide.md#mcp-server-升级工具)、锁定的维护依赖、支持版本及备份清单说明。 |
 | 本地 Python 成员 clone | 仓库包含 `src/`、`pyproject.toml`、`uv.lock` 与构建后端输入；成员本机生成 `.venv`，安装声明的运行依赖，使用模块入口。 |
 | 本地 Node.js 成员 clone | 仓库包含源码、`package.json`、锁、必要构建配置及 assets；成员按项目流程生成 `node_modules` 和实际 JS 入口，不假定未跟踪的 `dist/` 随仓库取得。 |
 | 远程服务维护者 | CI/CD 构建的应用/镜像、部署配置及秘密引用、版本追溯、启动/停止、升级/回滚与日志/协议验证流程。 |

@@ -24,4 +24,4 @@ main 不直接开发；创建分支前核对工作区、基线和目标分支，
 
 ## 日常集成与发布节奏
 
-feature → dev 执行受影响检查，合入 dev 后不重复运行同套 push CI；dev 可以积累多个功能再发起 dev → main 的发布 PR。发布 PR 执行完整的适用验收，main 按候选与合入内容差异复验，CD 仅在实际发布时执行。验证证据、产物复用及触发去重按[工程主规范](../engineering-practices/spec.md#requirement-分阶段验证与单次发布)执行。
+功能分支经评审向 dev 提 PR，不创建常规 CI。dev 推送只跑单元和组件，失败暂停推进。main 的 PR、适用合并队列及合入推送分别验证契约与集成，必需检查为指定来源的 `quality`。保持单人维护和 Agent 评审，不要求外部批准，不绕过门禁。全量验收和 CD 仅走授权发布入口。详见[工程指南](../engineering-practices/guide.md#分层持续集成与安全强制升级工程规范)。

@@ -284,7 +284,7 @@ def test_validation_stops(tmp_path, monkeypatch, failure, capsys):
             if args[1] == failure:
                 raise m.Stop("failed")
             return ""
-        assert "-c" in args
+        assert any(str(a).endswith("verify_upgrade.py") for a in args)
         return "wrong"
 
     monkeypatch.setattr(m, "invoke", run)
@@ -335,6 +335,51 @@ def test_bad_stdio(tmp_path, monkeypatch, bad):
     monkeypatch.setattr(smoke, "ClientSession", session)
     with pytest.raises(RuntimeError, match="version" if bad == "handshake" else "tool"):
         asyncio.run(smoke.check(tmp_path, None, "0.1.9"))
+
+
+@pytest.mark.parametrize("name", ["execute_run", "get_run"])
+@pytest.mark.parametrize("case", ["empty", "missing", "wrong", "required", "valid"])
+def test_identifier_contract(name, case):
+    from types import SimpleNamespace
+
+    fields = {
+        "run_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "thread_id": {"type": ["null", "string"]},
+    }
+    schema = {"type": "object", "properties": fields}
+    if case == "empty":
+        fields.clear()
+    elif case == "missing":
+        del fields["run_id"]
+    elif case == "wrong":
+        fields["run_id"] = {"type": "integer"}
+    elif case == "required":
+        schema["required"] = ["run_id"]
+    tools = [SimpleNamespace(name=name, input_schema=schema)]
+    if case == "valid":
+        smoke.check_identifiers(tools)
+    else:
+        with pytest.raises(smoke.PROBE["Fault"], match=f"SCHEMA_{name}_run_id") as exc:
+            smoke.check_identifiers(tools)
+        assert f"{name}.run_id" in m.PROBE["HINTS"][str(exc.value)]
+
+
+async def test_installed_stdio_discovery(tmp_path, capsys, monkeypatch):
+    from importlib.metadata import version
+
+    original = smoke.check_identifiers
+
+    def compare(tools):
+        original(tools)
+        assert len(tools) == 12
+        for tool in tools:
+            tool.input_schema.update(properties={}, required=[])
+        with pytest.raises(smoke.PROBE["Fault"], match="run_id"):
+            original(tools)
+
+    monkeypatch.setattr(smoke, "check_identifiers", compare)
+    await smoke.check(tmp_path, None, version(m.PACKAGE))
+    assert json.loads(capsys.readouterr().out)["provider_requests"] == 0
 
 
 def test_wrong_sdist(tmp_path):
@@ -451,75 +496,68 @@ def test_registry_evidence(tmp_path, monkeypatch, external):
 
 @windows
 @pytest.mark.parametrize("action", ["upgrade", "rollback"])
-def test_manual_precheck(repo, action):
-    scripts = repo / "scripts"
-    scripts.mkdir()
-    entry = scripts / (action + ".ps1")
-    marker = repo.parent / "invoked"
-    entry.write_text("Set-Content -LiteralPath $env:REPLICA_TEST_MARKER -Value called; exit 0")
-    m.git(repo, "add", "scripts")
-    m.git(
-        repo,
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=a@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-qm",
-        "tool",
+def test_manual_precheck(maintenance_tools, action, tmp_path):
+    tools = maintenance_tools
+    project = tmp_path / "missing"
+    args = (
+        ["-Record", "unused"]
+        if action == "rollback"
+        else [
+            "-Tag",
+            "v0.1.10",
+            "-ExpectedCommit",
+            "a" * 40,
+            "-BackupRoot",
+            tmp_path / "backup",
+            "-NoWorkspace",
+        ]
     )
-    m.git(repo, "tag", "v0.1.9")
-    m.git(repo, "remote", "add", "origin", "https://github.com/" + m.REPO)
-    sha = m.git(repo, "rev-parse", "HEAD")
-    md = (ROOT / "MANUAL.md").read_text(encoding="utf8")
-    block = md.split("**核验工具并执行**")[1].split("```powershell")[1].split("```")[0]
-    start = block.index("    if (!(Test-Path")
-    code = """& {
-    $ErrorActionPreference='Stop'
-    $Tools=$env:REPLICA_TEST_TOOLS
-    $Project=$Tools
-    $Action=$env:REPLICA_ACTION
-    $Sha=$env:REPLICA_SHA
-    $Options=@{}
-    $Origin='https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
-""" + block[start:]
 
-    def launch():
-        env = dict(
-            os.environ,
-            REPLICA_TEST_MARKER=str(marker),
-            REPLICA_TEST_TOOLS=str(repo),
-            REPLICA_ACTION=action,
-            REPLICA_SHA=sha,
-        )
-        return subprocess.run(
-            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", code],
+    def invoke(code):
+        proc = subprocess.run(
+            [
+                "pwsh",
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                tools / f"scripts/{action}.ps1",
+                "-ProjectDir",
+                project,
+                *args,
+            ],
             capture_output=True,
-            env=env,
             timeout=30,
         )
+        assert proc.returncode and not proc.stdout
+        result = json.loads(proc.stderr)
+        assert result["code"] == code and result["switched"] is False
+        assert not (tmp_path / "backup").exists()
 
-    result = launch()
-    assert result.returncode == 0 and marker.exists(), result.stderr
-    marker.unlink()
-    entry.write_text(entry.read_text() + "\n# modified")
-    assert launch().returncode and not marker.exists()
-    m.git(repo, "update-index", "--assume-unchanged", "scripts/" + entry.name)
-    assert launch().returncode and not marker.exists()
+    invoke("PROJECT_NOT_FOUND")
+    project.mkdir()
+    original = project / "sample"
+    original.write_bytes(b"unchanged")
+    module = tools / "scripts/verify_release.py"
+    module.write_text("# older module without HISTORY\n")
+    invoke("TOOL_SOURCE_INVALID")
+    m.git(tools, "update-index", "--assume-unchanged", "scripts/verify_release.py")
+    assert not m.git(tools, "status", "--porcelain")
+    invoke("TOOL_SOURCE_INVALID")
+    (tools / "scripts/maintenance-entry.ps1").write_text("throw 'wrong entry'")
+    invoke("TOOL_SOURCE_INVALID")
+    assert original.read_bytes() == b"unchanged" and list(project.iterdir()) == [original]
 
 
 @windows
 @pytest.mark.parametrize("action", ["upgrade", "rollback"])
-def test_missing_argument_stops_before_uv(action):
+def test_missing_argument_stops_before_uv(action, maintenance_tools):
     result = subprocess.run(
         [
             "pwsh",
             "-NoProfile",
             "-NonInteractive",
             "-File",
-            ROOT / f"scripts/{action}.ps1",
+            maintenance_tools / f"scripts/{action}.ps1",
             "-ProjectDir",
             "private-placeholder",
             "-ProxyMode",
@@ -549,7 +587,7 @@ def test_stopped_store(tmp_path, monkeypatch):
 
 
 @windows
-@pytest.mark.parametrize("failure", ["sync", "check", "switch", "ok"])
+@pytest.mark.parametrize("failure", ["sync", "check", "switch", "wrong", "stale", "ok"])
 def test_one_record_round_trip(repo, tmp_path, monkeypatch, failure):
     """Exercise actual directory moves, backup and rollback with simulated Git and uv."""
     source = m.KNOWN["0.1.8"]
@@ -572,7 +610,7 @@ def test_one_record_round_trip(repo, tmp_path, monkeypatch, failure):
         if args[0] == "switch":
             if failure == "switch":
                 raise m.Stop("switch")
-            head = args[-1]
+            head = "e" * 40 if failure == "wrong" else head if failure == "stale" else args[-1]
         return target if path == tools else head
 
     def sync(*args, **kwargs):
@@ -596,7 +634,8 @@ def test_one_record_round_trip(repo, tmp_path, monkeypatch, failure):
     monkeypatch.setattr(m, "ROOT", tools)
     monkeypatch.setattr(m, "git", git)
     monkeypatch.setattr(m, "project_version", lambda p, h: "0.1.8" if h == source else "0.1.9")
-    for func in ("idle", "clean", "verify_tag", "check_switch", "protect"):
+    monkeypatch.setattr(m, "changes", lambda *a: {})
+    for func in ("qualify", "idle", "clean", "verify_tag", "check_switch", "protect"):
         monkeypatch.setattr(m, func, lambda *a, **kw: None)
     original = m.invoke
     monkeypatch.setattr(
@@ -615,6 +654,11 @@ def test_one_record_round_trip(repo, tmp_path, monkeypatch, failure):
         backup=str(backup),
     )
     status = {}
+    if failure in {"wrong", "stale"}:
+        with pytest.raises(m.Stop):
+            m.maintain(repo, opt, status)
+        assert not events
+        return
     if failure == "ok":
         m.maintain(repo, opt, status)
     else:
@@ -660,3 +704,134 @@ def test_no_untrusted_error_echo(monkeypatch, capsys):
     result = capsys.readouterr()
     assert not result.out and "private-placeholder" not in result.err
     assert "rollback.ps1" in json.loads(result.err)["recovery"]
+
+
+def test_intent_to_add(repo):
+    path = repo / "local.py"
+    path.write_bytes(b"local")
+    m.git(repo, "add", "-N", path.name)
+    before = m.git(repo, "status", "--porcelain")
+    for overwrite in (False, True):
+        with pytest.raises(m.Stop, match="git add -N"):
+            m.changes(repo, overwrite)
+        assert path.read_bytes() == b"local"
+        assert m.git(repo, "status", "--porcelain") == before
+        assert not m.git(repo, "diff", "--cached", "--name-only")
+
+
+@pytest.mark.parametrize(
+    "kind", ["staged", "disk", "deleted", "secret", "added", "staged_delete", "empty"]
+)
+def test_source_layers(repo, tmp_path, kind):
+    path = repo / "data.md"
+    if kind == "staged_delete":
+        m.git(repo, "rm", "data.md")
+    elif kind == "deleted":
+        path.unlink()
+    else:
+        if kind in {"added", "empty"}:
+            path = repo / "new.txt"
+        path.write_bytes(b"TOKEN=fixtureprivate" if kind == "secret" else b"index")
+        if kind == "empty":
+            path.write_bytes(b"")
+        if kind != "disk":
+            m.git(repo, "add", path.name)
+        path.write_bytes(b"work")
+    with pytest.raises(m.Stop):
+        m.changes(repo)
+    if kind == "secret":
+        with pytest.raises(m.Stop):
+            m.changes(repo, True)
+        return
+    items = m.changes(repo, True)
+    info = m.source_copy(tmp_path, items)
+    assert len(info["id"]) == 64
+    m.git(repo, "restore", "--source=HEAD", "--staged", "--worktree", "--", *items)
+    assert not m.changes(repo)
+    m.restore_copy(repo, m.read_copy(tmp_path, info))
+    assert m.changes(repo, True) == items
+    info["id"] = "bad"
+    with pytest.raises(m.Stop):
+        m.read_copy(tmp_path, info)
+
+
+def test_conflicts():
+    for other in ("abc/A", "abc", "ABC/a/b"):
+        with pytest.raises(m.Stop):
+            m.conflicts([other], ["abc/a"])
+    m.conflicts(["abc/b"], ["abc/a"])
+
+
+async def test_pages():
+    from types import SimpleNamespace
+
+    async def more(params=None):
+        return SimpleNamespace(
+            tools=[params.cursor if params else "a"], next_cursor=None if params else "b"
+        )
+
+    assert await smoke.pages(more, "tools") == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "member", ["../test", ".env", "src/.replicator/db", "root/products/test.png"]
+)
+def test_private_members(member):
+    with pytest.raises(ValueError):
+        candidate.members([member])
+
+
+@pytest.mark.parametrize("layer", ["ignored", "index", "disk", "normal"])
+def test_private_config_layers(repo, layer, capsys):
+    path = repo / ("config.local.json" if layer == "ignored" else "settings.json")
+    (repo / ".git/info/exclude").write_text("config.local.json\n")
+    key = json.dumps({"ZHENZHEN_GEMINILLM_API_KEY": "test-value-only"})
+    path.write_text(key if layer == "index" else '{"color":"blue"}')
+    m.git(repo, "add", "-f", path.name)
+    path.write_text(key if layer == "disk" else '{"color":"red"}')
+    before = m.git(repo, "status", "--porcelain")
+    for overwrite in (False, True):
+        if layer == "normal" and overwrite:
+            assert path.name in m.changes(repo, True)
+        else:
+            with pytest.raises(m.Stop) as exc:
+                m.changes(repo, overwrite)
+            assert "test-value-only" not in str(exc.value)
+    assert m.git(repo, "status", "--porcelain") == before
+    assert "test-value-only" not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("wheel", [True, False])
+@pytest.mark.parametrize(
+    "name",
+    [".env.local", ".env.backup", "auth.local.json", ".env.example", "filled", "normal.json"],
+)
+def test_private_package(tmp_path, wheel, name):
+    import io
+    import tarfile
+
+    path = tmp_path / ("fixture.whl" if wheel else "fixture.tar.gz")
+    template = b"ZHENZHEN_GEMINILLM_API_KEY=\r\nZHENZHEN_GPTIMAGEGEN_API_KEY=\n"
+    if name == "filled":
+        template += b"API_KEY=fixture"
+    files = {
+        "test.dist-info/METADATA"
+        if wheel
+        else "test/PKG-INFO": b"Name: ecommerce-image-replicator-mcp\nVersion: 0.1.10\n",
+        "test/src/" + (".env.example" if name == "filled" else name): template,
+    }
+    if wheel:
+        with zipfile.ZipFile(path, "w") as package:
+            for member, data in files.items():
+                package.writestr(member, data)
+    else:
+        with tarfile.open(path, "w:gz") as package:
+            for member, data in files.items():
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                package.addfile(info, io.BytesIO(data))
+    if name in (".env.example", "normal.json"):
+        candidate.check_archive(path, "0.1.10")
+    else:
+        with pytest.raises(ValueError, match="Unsafe archive|Private template"):
+            candidate.check_archive(path, "0.1.10")

@@ -1,122 +1,117 @@
 name: CI
 on:
-  pull_request:
-    branches: [dev, main]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
+    branches: [dev, main]
+  pull_request:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
 permissions:
   contents: read
-  actions: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      mode: ${{ steps.plan.outputs.mode }}
-      candidate: ${{ steps.plan.outputs.candidate }}
-      base: ${{ steps.base.outputs.sha }}
+      level: ${{ steps.select.outputs.level }}
+      scope: ${{ steps.select.outputs.scope }}
+      reason: ${{ steps.select.outputs.reason }}
+      base: ${{ steps.select.outputs.base }}
+      head: ${{ steps.select.outputs.head }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Plan by content and provenance
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/ci_policy.py plan
-      - name: Select diff base
-        id: base
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: echo "sha=$BASE" >> "$GITHUB_OUTPUT"
-      - name: Forward verified PR candidate
-        if: steps.plan.outputs.mode == 'reuse'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: release-candidate-${{ github.run_attempt }}
-          path: .cache/ci/reused/*
-          if-no-files-found: error
-          retention-days: 30
-  scoped:
+      - id: select
+        run: python scripts/ci_policy.py
+  checks:
     needs: plan
-    if: needs.plan.outputs.mode == 'docs' || needs.plan.outputs.mode == 'light'
-    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.report.outputs.windows }}
+      linux: ${{ steps.report.outputs.linux }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.level == 'main' && '["windows-latest","ubuntu-latest"]' || '["windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: needs.plan.outputs.mode == 'light'
-        uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
         with:
           version: '0.12.23'
           python-version: '3.12'
-      - if: needs.plan.outputs.mode == 'light'
-        run: uv sync --locked
-      - name: Changed-scope checks
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - run: uv sync --locked
+      - name: Run current scope
+        shell: bash
         env:
-          MODE: ${{ needs.plan.outputs.mode }}
-          BASE: ${{ needs.plan.outputs.base }}
-        run: |
-          if [ "$MODE" = docs ]; then
-            python scripts/ci_checks.py docs --base "$BASE"
-          else
-            uv run --no-sync python scripts/ci_checks.py light --base "$BASE"
-          fi
-  full:
-    needs: plan
-    if: needs.plan.outputs.mode == 'full'
-    uses: ./.github/workflows/validate.yml
-    with:
-      candidate: ${{ needs.plan.outputs.candidate == 'true' }}
-      base: ${{ needs.plan.outputs.base }}
-  confirm:
-    needs: [plan, full]
-    if: >-
-      always() && github.event_name == 'push' && needs.plan.result == 'success' &&
-      (needs.plan.outputs.mode == 'reuse' ||
-       (needs.plan.outputs.candidate == 'true' && needs.full.result == 'success'))
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Confirm exact tree and payload digests
-        env:
+          BASELINE: ${{ needs.plan.outputs.base }}
+          SCOPE_REASON: ${{ needs.plan.outputs.reason }}
+          LEVEL: ${{ needs.plan.outputs.level }}
+          SCOPE: ${{ needs.plan.outputs.scope }}
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/ci_policy.py confirm
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uv run --no-sync python scripts/check.py --level "$LEVEL" --scope "$SCOPE"
+      - id: report
+        shell: bash
+        env:
+          LEVEL: ${{ needs.plan.outputs.level }}
+          SCOPE: ${{ needs.plan.outputs.scope }}
+        run: |
+          python - <<'PY'
+          import json,os,sys
+          level=os.environ["LEVEL"]
+          with open(f".cache/validation/{level}.json") as f:
+              data=json.load(f)
+          if (data["tests"]<=0 or data["sha"]!=os.environ["GITHUB_SHA"]
+              or data["level"]!=level or data["scope"]!=os.environ["SCOPE"]
+              or not data["steps"] or any(s["exit"] for s in data["steps"])):
+              sys.exit(1)
+          platform={"win32":"windows","linux":"linux"}[sys.platform]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(platform+"="+data["sha"],file=out)
+          PY
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: verified-release-${{ github.run_attempt }}
-          path: .cache/ci/bundle/*
+          name: checks-${{ matrix.os }}-${{ github.run_attempt }}
+          path: .cache/validation/
           if-no-files-found: error
-          retention-days: 30
-  gate:
-    name: CI gate
-    needs: [plan, scoped, full, confirm]
+          include-hidden-files: true
+  result:
     if: always()
+    name: ${{ github.ref == 'refs/heads/dev' && github.event_name == 'push' && 'dev checks' || 'quality' }}
+    needs: [plan, checks]
     runs-on: ubuntu-latest
     steps:
-      - name: Require selected checks, never mask failed prerequisites
+      - name: Require actual successful checks
         env:
+          WINDOWS: ${{ needs.checks.outputs.windows }}
+          LINUX: ${{ needs.checks.outputs.linux }}
           PLAN: ${{ needs.plan.result }}
-          MODE: ${{ needs.plan.outputs.mode }}
-          SCOPED: ${{ needs.scoped.result }}
-          FULL: ${{ needs.full.result }}
-          CONFIRM: ${{ needs.confirm.result }}
-          EVENT: ${{ github.event_name }}
+          CHECKS: ${{ needs.checks.result }}
+          BASELINE: ${{ needs.plan.outputs.base }}
+          SCOPE_REASON: ${{ needs.plan.outputs.reason }}
+          LEVEL: ${{ needs.plan.outputs.level }}
+          SCOPE: ${{ needs.plan.outputs.scope }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
         run: |
+          test "$WINDOWS" = "$GITHUB_SHA"
           test "$PLAN" = success
-          case "$MODE" in
-            docs|light) test "$SCOPED" = success ;;
-            full) test "$FULL" = success ;;
-            reuse) test "$CONFIRM" = success ;;
-            *) exit 1 ;;
-          esac
-          if [ "$EVENT" = push ] && [ "$MODE" = full ]; then
-            test "$CONFIRM" = success
+          test "$CHECKS" = success
+          test "$HEAD_SHA" = "$GITHUB_SHA"
+          test "$SCOPE" = regular || test "$SCOPE" = docs
+          if [ "$GITHUB_REF" = refs/heads/dev ] && [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$LEVEL" = dev
+          else
+            test "$LEVEL" = main
+            test "$LINUX" = "$GITHUB_SHA"
           fi

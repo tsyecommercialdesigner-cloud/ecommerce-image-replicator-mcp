@@ -88,6 +88,12 @@ def documents(paths, versioned=None):
                     continue
                 if "<" not in target:
                     destination = path.parent / target
+                    if (
+                        not destination.exists()
+                        and name.startswith("openspec/changes/")
+                        and "/specs/" in name
+                    ):
+                        destination = ROOT / "openspec/specs" / path.parent.name / target
                     available = destination.exists()
                     if versioned is not None:
                         try:
@@ -130,11 +136,29 @@ def main():
     versioned = set(
         subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
     )
+    versioned.update(
+        subprocess.check_output(
+            [
+                "git",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                "scripts",
+                "tests",
+                "docs",
+                "openspec",
+                ".github",
+            ],
+            cwd=ROOT,
+        )
+        .decode()
+        .split(chr(0))
+    )
     doc_paths = paths
     if args.all:
-        doc_paths = (
-            subprocess.check_output(["git", "ls-files", "--cached"], cwd=ROOT).decode().splitlines()
-        )
+        doc_paths = sorted(versioned)
     documents([p for p in doc_paths if Path(p).suffix in {".md", ".json", ".toml"}], versioned)
     command("git", "diff", "--check", args.base, "HEAD")
     if args.mode == "light":

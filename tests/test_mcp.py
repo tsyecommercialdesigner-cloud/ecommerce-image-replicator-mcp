@@ -157,6 +157,8 @@ async def test_official_mcp_client_stdio_contracts(workspace):
                 "prepare_analysis_recovery",
                 "recover_postprocess",
             }
+            for tool in listed.tools:
+                assert tool.input_schema["type"] == "object"
             resources = await client.list_resources()
             assert len(resources.resources) == 1
             resource = await client.read_resource("replicator://input-contract")

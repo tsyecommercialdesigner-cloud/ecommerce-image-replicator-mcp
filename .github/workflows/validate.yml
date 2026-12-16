@@ -1,75 +1,139 @@
-name: Release acceptance
+name: Release validation
 on:
   workflow_call:
     inputs:
-      candidate:
-        type: boolean
-        required: true
-      base:
-        type: string
-        required: true
+      target_sha: {required: true, type: string}
+      tag: {required: true, type: string}
+    outputs:
+      artifact:
+        value: ${{ jobs.build.outputs.artifact }}
 permissions:
   contents: read
+  actions: read
+env:
+  TARGET: ${{ inputs.target_sha }}
+  TAG: ${{ inputs.tag }}
 jobs:
-  checks:
-    runs-on: ${{ matrix.os }}
-    # Windows also runs historical installs and rollback to both supported baselines.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 35 || 20 }}
+  full:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 0
           persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.target_sha }}
+      - shell: bash
+        run: test "$(git rev-parse HEAD)" = "$TARGET"
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
         with:
           version: '0.12.23'
           python-version: '3.12'
+          enable-cache: false
       - run: uv sync --locked
-      - run: uv run --no-sync python scripts/check.py
-      - name: Validate workflow syntax
-        if: runner.os == 'Linux'
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=
-      - name: Documentation, configuration and examples
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y zsh
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=
+      - run: uv run --no-sync python scripts/check.py --level release
+      - run: uv run --no-sync pip-audit
+      - if: runner.os == 'Windows'
+        run: |
+          foreach ($version in 'v0.1.7','v0.1.8','v0.1.9') {
+            uv run --no-sync python tests/upgrade_roundtrip.py --baseline $version --candidate $env:TARGET
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-${{ matrix.os }}-${{ github.run_attempt }}
+          path: .cache/validation/
+          include-hidden-files: true
+          if-no-files-found: error
+  build:
+    needs: full
+    runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.manifest.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.target_sha }}
+      - shell: bash
+        run: test "$(git rev-parse HEAD)" = "$TARGET"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        with:
+          version: '0.12.23'
+          python-version: '3.12'
+          enable-cache: false
+      - run: uv build
+      - id: manifest
+        run: python scripts/verify_candidate_install.py dist --manifest
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: packages-${{ github.run_attempt }}
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+  install:
+    needs: build
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.target_sha }}
+      - shell: bash
+        run: test "$(git rev-parse HEAD)" = "$TARGET"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        with:
+          version: '0.12.23'
+          python-version: '3.12'
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Verify frozen packages
         shell: bash
         env:
-          BASE: ${{ inputs.base }}
-        run: |
-          uv run --no-sync python scripts/ci_checks.py docs --all --base "$BASE"
-      - name: Upgrade and rollback preservation
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          uv run --no-sync python scripts/verify_upgrade.py
-          if ($LASTEXITCODE -ne 0) { throw 'Released upgrade preservation failed' }
-          uv run --no-sync python scripts/verify_upgrade.py --candidate HEAD --baseline v0.1.6
-          if ($LASTEXITCODE -ne 0) { throw 'Candidate preservation failed' }
-          foreach ($baseline in 'v0.1.7', 'v0.1.8') {
-            uv run --no-sync python scripts/verify_upgrade.py --candidate HEAD --baseline $baseline
-            if ($LASTEXITCODE -ne 0) { throw "Maintenance round trip failed for $baseline" }
-          }
-      - run: uv run --no-sync pip-audit
-      - run: uv build --no-sources --no-create-gitignore --out-dir .cache/ci/dist
-      - run: uv run --no-sync python scripts/verify_candidate_install.py .cache/ci/dist
-      - name: Record tested candidate
-        if: inputs.candidate && runner.os == 'Linux'
-        run: uv run --no-sync python scripts/ci_policy.py package --directory .cache/ci/dist
-      - name: Store tested candidate
-        if: inputs.candidate && runner.os == 'Linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: uv run --no-sync python scripts/verify_candidate_install.py dist --download
+      - run: uv run --no-sync python scripts/verify_candidate_install.py dist
+  summary:
+    needs: [full, build, install]
+    name: verify ${{ inputs.target_sha }} ${{ needs.build.outputs.digest }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          name: release-candidate-${{ github.run_attempt }}
-          path: .cache/ci/dist/*
-          if-no-files-found: error
-          retention-days: 30
-      - name: Preserve validation evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.target_sha }}
+      - shell: bash
+        run: test "$(git rev-parse HEAD)" = "$TARGET"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
         with:
-          name: evidence-${{ matrix.os }}
-          path: .cache/validation/
-          retention-days: 14
-          include-hidden-files: true
+          version: '0.12.23'
+          python-version: '3.12'
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Verify frozen packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: uv run --no-sync python scripts/verify_candidate_install.py dist --download
