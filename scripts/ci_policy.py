@@ -3,11 +3,26 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKOUT = ROOT
+
+
+def bash_path() -> str:
+    """Use Git for Windows Bash from cmd, bin or the MSYS mingw64/bin layout."""
+    if os.name != "nt":
+        return "bash"
+    git_exe = shutil.which("git")
+    if git_exe:
+        folder = Path(git_exe).parent
+        for root in (folder.parent, folder.parent.parent):
+            bash = root / "bin/bash.exe"
+            if bash.is_file():
+                return str(bash)
+    raise FileNotFoundError("Git for Windows Bash not found")
 
 
 def run(*args, cwd=None):

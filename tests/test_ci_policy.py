@@ -161,6 +161,17 @@ def test_routes_and_diff(tmp_path, monkeypatch):
     assert push("dev", base)["scope"] == "regular"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows layouts")
+@pytest.mark.parametrize("layout", ["cmd", "bin", "mingw64/bin"])
+def test_windows_bash(tmp_path, monkeypatch, layout):
+    root = tmp_path / "Git"
+    bash = root / "bin/bash.exe"
+    bash.parent.mkdir(parents=True)
+    bash.touch()
+    monkeypatch.setattr(shutil, "which", lambda _: str(root / layout / "git.exe"))
+    assert Path(policy.bash_path()) == bash
+
+
 def test_triggers_and_gate():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     events = wf[True]
@@ -170,11 +181,7 @@ def test_triggers_and_gate():
     gate = wf["jobs"]["result"]
     assert "quality" in gate["name"] and gate["if"] == "always()"
     assert wf["permissions"] == {"contents": "read"}
-    bash = (
-        str(Path(shutil.which("git")).parents[1] / "bin/bash.exe")
-        if os.name == "nt"
-        else shutil.which("bash")
-    )
+    bash = policy.bash_path()
     assert bash
     env = dict(
         os.environ,
