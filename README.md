@@ -12,9 +12,9 @@
 
 ## 发布状态
 
-请先核对[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)和[在线手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)中的完整提交。以下升级入口适用于正式发布的 v0.1.9。 Windows 用户从 v0.1.7 或 v0.1.8 升级时，关闭相关 MCP 服务，按[手册](MANUAL.md#5-启动排障与更新)指定实际项目并执行一次升级。工具自动备份、安装和验证。成功后保存返回的 `record` 路径，重启 Host 并查询原任务。
+**v0.1.10 为待发布候选**，标签、完整 SHA 与正式验收待确认。现用版本请查[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)和[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)。候选命令暂不可执行。
 
-需要回滚时，`scripts/rollback.ps1` 使用本次升级记录恢复原程序和运行环境，保留当前任务和图片。若有异常请按返回的 `recovery` 处理，见[维护说明](docs/UPGRADE-PRESERVATION.md)。
+发布后按[固定标签安装](MANUAL.md#2-项目初始化)。从 v0.1.7、v0.1.8 或 v0.1.9 升级时先停服，使用独立工具目录，按[第 5 节](MANUAL.md#5-启动排障与更新)执行一次 `scripts/upgrade.ps1`。默认保护本地修改，仅显式 `-Overwrite` 允许备份后替换已核准的改动。保留本次记录，需要恢复时单独用 `scripts/rollback.ps1`。成功后重启 Host 并只读核对旧任务。
 
 历史版本 [v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 Windows 和 Linux 验收通过，六份附件已核对 SHA-256。详见[安装、升级和附件校验](MANUAL.md)、[版本说明](docs/releases/v0.1.8.md)和[发布流程](docs/CI-CD.md)。
 
@@ -54,7 +54,7 @@ MCP配置见 [.mcp.json.example](.mcp.json.example)，四类Host完整JSON/TOML/
 Agent先读服务资源和提示，无需强制配置配套Skill、AGENTS.md或CLAUDE.md。
 
 - [v0.1.9 版本说明](docs/releases/v0.1.9.md)及[交付验证记录](MANUAL.md)。
-- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7 或 v0.1.8 升至 v0.1.9 及原版本恢复，保留密钥、原工作区模式、显式限制和状态目录。
+- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7、v0.1.8 或 v0.1.9 升至 v0.1.10 及原版本恢复，保留密钥、原工作区模式、显式限制和状态目录。
 - [保留验证](docs/UPGRADE-PRESERVATION.md)：Windows隔离验证v0.1.1→v0.1.2→v0.1.1，原文件内容/ACL及任务记录保留，未重复提交。
 - [工作流契约](docs/WORKFLOW.md)与[复刻契约](docs/DESIGN-V2.md)：输入及验收边界。
 - [验证记录](docs/VALIDATION.md)与[开发交接](docs/HANDOFF.md)：验证范围及历史决策。

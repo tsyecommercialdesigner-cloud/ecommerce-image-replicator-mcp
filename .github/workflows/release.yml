@@ -2,24 +2,53 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: Stable version tag matching the validated package
-        required: true
-        type: string
-      main_run_id:
-        description: Successful CI run on main containing verified-release
-        required: true
-        type: string
+      tag: {description: Stable version tag, required: true, type: string}
+      target_sha: {description: Full main commit, required: true, type: string}
+      main_run_id: {description: Successful main push CI, required: true, type: string}
+      draft_id: {description: Existing draft ID to resume, type: string, default: ''}
+      publish: {description: Explicit public authorization, type: boolean, default: false}
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: release-publication
   cancel-in-progress: false
+env:
+  DRAFT_ID: ${{ inputs.draft_id }}
+  TAG: ${{ inputs.tag }}
+  TARGET: ${{ inputs.target_sha }}
+  MAIN_RUN: ${{ inputs.main_run_id }}
 jobs:
-  publish:
+  plan:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    outputs:
+      resume: ${{ steps.target.outputs.resume }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE: plan
+        run: python scripts/release.py
+  validate:
+    name: validate
+    needs: plan
+    if: needs.plan.outputs.resume == 'false'
+    uses: ./.github/workflows/validate.yml
+    with:
+      tag: ${{ inputs.tag }}
+      target_sha: ${{ inputs.target_sha }}
+  publish:
+    needs: [plan, validate]
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.resume == 'true' && needs.validate.result == 'skipped') ||
+      (needs.plan.outputs.resume == 'false' && needs.validate.result == 'success'))
+    runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: write
@@ -27,11 +56,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Publish verified bytes once, preserving existing tags and assets
+          fetch-depth: 0
+      - run: python scripts/release.py
         env:
+          PHASE: publish
+          RESUME: ${{ needs.plan.outputs.resume }}
+          ARTIFACT: ${{ needs.validate.outputs.artifact }}
+          PUBLIC: ${{ inputs.publish }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          MAIN_RUN_ID: ${{ inputs.main_run_id }}
-        run: python scripts/ci_policy.py publish --tag "$RELEASE_TAG" --run-id "$MAIN_RUN_ID"

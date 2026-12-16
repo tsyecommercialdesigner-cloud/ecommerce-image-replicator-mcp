@@ -4,6 +4,7 @@ This checks private key blocks, common access-token forms, and nonempty API-key
 assignments. It is not a replacement for a platform secret scanner/history scan.
 """
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -17,13 +18,77 @@ PATTERNS = [
 ]
 
 
+def private_path(name: str) -> bool:
+    """Recognize local configuration and business files in Git and package paths."""
+    return any(
+        part
+        in {
+            ".env",
+            ".replicator",
+            ".venv",
+            ".git",
+            "secrets",
+            "credentials",
+            "products",
+            "references",
+            "brief",
+            "prompts",
+        }
+        or (part.startswith(".env.") and part != ".env.example")
+        or part.endswith((".local.json", ".sqlite", ".pem", ".key", ".pfx"))
+        for part in name.lower().split("/")
+    )
+
+
+def private_content(content: bytes) -> bool:
+    """Check ordinary assignments and JSON object keys without reporting their values."""
+    text = content.decode("utf-8-sig", "replace")
+    if any(pattern.search(text) for pattern in PATTERNS):
+        return True
+    key = r"(?:api[_-]?key|token|password|secret)"
+    if text.lstrip().startswith(("{", "[")):
+        found = False
+
+        def inspect(fields):
+            nonlocal found
+            found |= any(re.search(key + "$", name, re.I) and value for name, value in fields)
+
+        try:
+            json.loads(text, object_pairs_hook=inspect)
+            return found
+        except json.JSONDecodeError:
+            pass
+    # Empty assignments must not consume the next line's key as their value.
+    assignment = rf"""(?im)^[ \t]*['"]?[\w-]*{key}['"]?[ \t]*[:=][ \t]*['"]?[^\s'"#]+"""
+    return bool(re.search(assignment, text))
+
+
 def main():
     paths = (
-        subprocess.check_output(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT
-        )
+        subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=ROOT)
         .decode()
         .split("\0")
+    )
+    paths += (
+        subprocess.check_output(
+            [
+                "git",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                "scripts",
+                "tests",
+                "src",
+                "docs",
+                "openspec",
+                ".github",
+            ],
+            cwd=ROOT,
+        )
+        .decode()
+        .split(chr(0))
     )
     failures = []
     for name in sorted(set(paths) - {""}):

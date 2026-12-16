@@ -1,6 +1,6 @@
 [project]
 name = "ecommerce-image-replicator-mcp"
-version = "0.1.9"
+version = "0.1.10"
 description = "Durable LangGraph image replication workflow exposed over MCP stdio"
 requires-python = ">=3.12"
 dependencies = [
@@ -18,7 +18,15 @@ dependencies = [
 ecommerce-image-replicator = "image_replicator.server:main"
 
 [dependency-groups]
-dev = ["pytest>=9,<10", "pytest-asyncio>=1,<2", "ruff>=0.14", "mypy>=1.19", "pip-audit>=2.10"]
+dev = [
+    "pytest>=9,<10",
+    "pytest-asyncio>=1,<2",
+    "ruff>=0.14",
+    "mypy>=1.19",
+    "pip-audit>=2.10",
+    "coverage>=7,<8",
+    "pyyaml>=6,<7",
+]
 
 [build-system]
 requires = ["hatchling>=1.27,<2"]
@@ -37,6 +45,7 @@ include = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["unit", "component", "contract", "integration", "regression"]
 
 [tool.ruff]
 target-version = "py312"
