@@ -19,6 +19,22 @@ SHA = "a" * 40
 DEF = "d" * 40
 
 
+@pytest.mark.parametrize(
+    "path,accept",
+    [
+        ("actions/artifacts/42/zip", "application/vnd.github+json"),
+        ("releases/assets/42", "application/octet-stream"),
+    ],
+)
+def test_binary_download_accept(monkeypatch, path, accept):
+    def download(request, timeout):
+        assert request.get_header("Accept") == accept
+        return io.BytesIO(b"PK\x03\x04")
+
+    monkeypatch.setattr(v.urllib.request, "urlopen", download)
+    assert v.request(path, binary=True) == b"PK\x03\x04"
+
+
 @pytest.fixture
 def batch(monkeypatch):
     prefix = v.PACKAGE.replace("-", "_") + "-" + TAG[1:]

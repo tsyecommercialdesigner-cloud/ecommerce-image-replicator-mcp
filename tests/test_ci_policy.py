@@ -195,6 +195,7 @@ def test_triggers_and_gate():
     gate = wf["jobs"]["result"]
     assert "quality" in gate["name"] and gate["if"] == "always()"
     assert wf["permissions"] == {"contents": "read"}
+    assert wf["jobs"]["checks"]["permissions"] == {"contents": "read", "actions": "read"}
     bash = policy.bash_path()
     assert bash
     env = dict(
