@@ -101,6 +101,9 @@ def test_topology(tmp_path):
     git("switch", "dev")
     backfill = commit("MANUAL.md")
     c.provenance("v1", sha, backfill, git)
+    git("tag", "other", base)
+    with pytest.raises(ValueError):
+        c.provenance("other", sha, backfill, git)
     with pytest.raises(ValueError):
         c.provenance("v1", sha, base, git)
     with pytest.raises(ValueError):
@@ -120,6 +123,9 @@ def test_maintenance_examples(monkeypatch):
             " -Workspace 'D:\\EcommerceImageReplicator'",
             " -Workspace 'D:\\EcommerceImageReplicator' -NoSuchOption",
         ),
+        ("install.ps1'", "missing.ps1'"),
+        ("diagnose.ps1'", "install.ps1'"),
+        ("uninstall.ps1'", "diagnose.ps1'"),
         ("upgrade.ps1'", "rollback.ps1'"),
         (" -BackupRoot 'D:\\MCP-backups'", ""),
         (" -Record (Read-Host", " -Overwrite -Record (Read-Host"),
@@ -182,6 +188,8 @@ def test_entry(maintenance_tools, tmp_path):
         assert result["marker"] == action.upper() + "_FAILED"
         # Valid forms reach environment checks, never the install or a release API.
         expected = "PROJECT_NOT_FOUND" if os.name == "nt" else "MAINTENANCE_FAILED"
+        if action == "rollback" and os.name == "nt":
+            expected = "RECORD_INVALID"
         assert result["code"] == (expected if valid else "PARAMETER_INVALID")
         assert not project.exists() and not (tmp_path / "backup").exists()
 

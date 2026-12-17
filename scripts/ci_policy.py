@@ -79,7 +79,8 @@ def plan(event, payload, ref, head):
     if head != expected:
         raise ValueError("Wrong checkout")
     paths = changed(base, head)
-    docs = bool(paths and set(paths) <= DOCS and (ROOT / "scripts/check_manual.py").is_file())
+    validator = ROOT / "scripts/check_manual.py"
+    docs = bool(paths and set(paths) <= DOCS and validator.is_file() and validator.stat().st_size)
     return dict(
         level=target,
         base=base,

@@ -12,9 +12,13 @@
 
 ## 发布状态
 
-**v0.1.10 为待发布候选**，标签、完整 SHA 与正式验收待确认。现用版本请查[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)和[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)。候选命令暂不可执行。
+维护遇到 `PENDING` 时保持停服，按上次记录[只读诊断](MANUAL.md#一次只读诊断)，不要重复升级。首装缺依赖时先补齐，卸载前请迁出放在 `.venv` 中的自建脚本。详见[恢复与卸载](MANUAL.md#5-启动排障与更新)。
 
-发布后按[固定标签安装](MANUAL.md#2-项目初始化)。从 v0.1.7、v0.1.8 或 v0.1.9 升级时先停服，使用独立工具目录，按[第 5 节](MANUAL.md#5-启动排障与更新)执行一次 `scripts/upgrade.ps1`。默认保护本地修改，仅显式 `-Overwrite` 允许备份后替换已核准的改动。保留本次记录，需要恢复时单独用 `scripts/rollback.ps1`。成功后重启 Host 并只读核对旧任务。
+开发与 CI 固定 uv 0.12.23，项目 Python 3.12.14。Windows 本轮已测 uv 0.12.7、0.12.8、0.12.9、0.12.23。当前支持下限 0.12.7，仍须能处理原版与目标锁文件及所需参数。可用 `-UvPath` 传专用 uv.exe 的绝对路径，预检与执行使用同一文件，无需更改系统 PATH。
+
+**v0.1.11 为待发布候选**，标签、完整 SHA 与正式验收待确认。现用版本请查[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)和[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)。候选命令暂不可执行。
+
+发布后按[固定标签安装](MANUAL.md#2-项目初始化)。从 v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升级时先停服，使用独立工具目录，按[第 5 节](MANUAL.md#5-启动排障与更新)执行一次 `scripts/upgrade.ps1`。默认保护本地修改，仅显式 `-Overwrite` 允许备份后替换已核准的改动。保留本次记录，需要恢复时单独用 `scripts/rollback.ps1`。成功后重启 Host 并只读核对旧任务。
 
 历史版本 [v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 Windows 和 Linux 验收通过，六份附件已核对 SHA-256。详见[安装、升级和附件校验](MANUAL.md)、[版本说明](docs/releases/v0.1.8.md)和[发布流程](docs/CI-CD.md)。
 
@@ -36,7 +40,9 @@ v0.1.6新增 `preflight_run` 和 `prepare_analysis_recovery`（v0.1.5没有）�
 
 ## 安装与使用
 
-Windows建议PowerShell 7、Git、Python 3.12和uv 0.12.23，安装于 `D:\MCP\ecommerce-image-replicator-mcp`。
+**普通用户安装和升级无须注册 GitHub 账号、安装 GitHub CLI 或执行 `gh auth login`。** 本仓库公开，使用 Git 通过 HTTPS 获取源码，维护工具默认匿名核验发行信息。若同事共用网络遇到限流，请错开升级，等额度重置后再试。详见[查询匿名额度、重试条件与可选认证](MANUAL.md#匿名访问限流)。
+
+Windows建议PowerShell 7、Git、Python 3.12.14和uv 0.12.23，安装于 `D:\MCP\ecommerce-image-replicator-mcp`。
 从本仓库取得手册指定的正式版本标签，按[手册](MANUAL.md#2-项目初始化)核对完整SHA并执行 `uv sync --locked --no-dev`。
 凭据固定读取安装根 `.env`，逐字段回退至进程及Windows用户环境；业务工作区不参与凭据查找。
 密钥为 `ZHENZHEN_GEMINILLM_API_KEY` 和 `ZHENZHEN_GPTIMAGEGEN_API_KEY`。
@@ -54,7 +60,7 @@ MCP配置见 [.mcp.json.example](.mcp.json.example)，四类Host完整JSON/TOML/
 Agent先读服务资源和提示，无需强制配置配套Skill、AGENTS.md或CLAUDE.md。
 
 - [v0.1.9 版本说明](docs/releases/v0.1.9.md)及[交付验证记录](MANUAL.md)。
-- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7、v0.1.8 或 v0.1.9 升至 v0.1.10 及原版本恢复，保留密钥、原工作区模式、显式限制和状态目录。
+- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升至候选目标 v0.1.11（待发布） 及原版本恢复，保留密钥、原工作区模式、显式限制和状态目录。
 - [保留验证](docs/UPGRADE-PRESERVATION.md)：Windows隔离验证v0.1.1→v0.1.2→v0.1.1，原文件内容/ACL及任务记录保留，未重复提交。
 - [工作流契约](docs/WORKFLOW.md)与[复刻契约](docs/DESIGN-V2.md)：输入及验收边界。
 - [验证记录](docs/VALIDATION.md)与[开发交接](docs/HANDOFF.md)：验证范围及历史决策。
@@ -97,3 +103,7 @@ v0.1.5已修复v0.1.4后台Provider初始化异常未落盘、任务注册未清
 > v0.1.8 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
 
 v0.1.8 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。
+
+### 本机维护
+
+使用已核实的固定版本维护副本。成员按对应版本 MANUAL 第 2、5 节操作。首次安装用 `install.ps1`，仅选择空目录。启动异常先用 `diagnose.ps1 -ProjectDir <安装目录>`，有本次记录时加 `-Record`。只报告脱敏阶段、未验证项和下一步，勿查源码、遍历宿主配置或提交生成任务。诊断不会修复或验证远端凭据。停服后按授权运行 `uninstall.ps1`，保留密钥、状态、工作区、图片和恢复资料，注册项另行确认。已有任务先按原标识只读查询。

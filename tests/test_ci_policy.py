@@ -101,7 +101,8 @@ def test_routes_and_diff(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, "CHECKOUT", tmp_path)
     monkeypatch.setattr(policy, "ROOT", tmp_path)
     (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts/check_manual.py").touch()
+    validator = tmp_path / "scripts/check_manual.py"
+    validator.write_text("def validate(): pass")
 
     def commit():
         policy.git("add", "-A")
@@ -132,6 +133,13 @@ def test_routes_and_diff(tmp_path, monkeypatch):
     (tmp_path / "README.md").write_text("new")
     head = commit()
     assert push("main", base)["scope"] == "docs"
+    assert push("dev", base)["required"] == ["windows"]
+    assert push("main", base)["required"] == ["windows", "linux"]
+    validator.unlink()
+    assert push("main", base)["scope"] == "regular"
+    validator.touch()
+    assert push("dev", base)["scope"] == "regular"
+    validator.write_text("def validate(): pass")
     for old in (head, "0" * 40, "a" * 40):
         assert push("main", old)["scope"] == "regular"
     assert (
@@ -147,6 +155,16 @@ def test_routes_and_diff(tmp_path, monkeypatch):
         push("feature", base)
     with pytest.raises(ValueError):
         policy.plan("push", dict(before=base, after=base), "refs/heads/main", head)
+    base = head
+    (tmp_path / "README.md").rename(tmp_path / "MANUAL.md")
+    head = commit()
+    assert push("main", base)["scope"] == "docs"
+    base = head
+    (tmp_path / "MANUAL.md").unlink()
+    head = commit()
+    assert push("dev", base)["scope"] == "docs"
+    base = head
+    (tmp_path / "README.md").write_text("new")
     (tmp_path / "code.py").touch()
     head = commit()
     assert push("dev", base)["scope"] == "regular"

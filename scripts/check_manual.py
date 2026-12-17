@@ -237,7 +237,8 @@ def validate(text, level):
     (sha,) = re.findall(r"(?m)^\$ExpectedCommit = '([^']+)'", parts[4])
     need(
         "git clone --branch " + tag + " --single-branch https://github.com/" + vr.REPO in parts[4]
-        and "uv sync --locked --no-dev" in parts[4],
+        and f"replicator-{tag}" in parts[4]
+        and "rev-parse HEAD" in parts[4],
         1,
         "固定安装命令",
     )
@@ -263,14 +264,19 @@ def validate(text, level):
         vr.identity(tag, sha)
         published(section, tag, sha)
 
-    # Accept only the three documented command forms after shell syntax validation.
+    # Accept only the six documented command forms after shell syntax validation.
     calls = [
         (body.strip().replace("\\", "/"), line + 1)
         for lang, body, line in examples
         if lang == "powershell" and ".ps1'" in body
     ]
-    need(len(calls) == 3, 1, "三种独立调用")
+    need(len(calls) == 6, 1, "五个入口的六条独立调用")
     tools = f"D:/MCP-tools/replicator-{tag}/scripts"
+
+    def action(name, suffix=""):
+        return re.escape(f"& '{tools}/{name}.ps1' -ProjectDir '{INSTALL}'" + suffix)
+
+    install = action("install", f" -Tag {tag} -ExpectedCommit '{sha}'")
     upgrade = re.escape(
         f"& '{tools}/upgrade.ps1' -ProjectDir '{INSTALL}' -Tag {tag} -ExpectedCommit '{sha}'"
     )
@@ -279,12 +285,19 @@ def validate(text, level):
     rollback += r" -Record \(Read-Host '[^'\n]+'\)"
     for (cmd, line), form, title in zip(
         calls,
-        (upgrade, upgrade + " -Overwrite", rollback),
-        ("安全升级", "强制升级", "回滚"),
+        (
+            install,
+            action("diagnose"),
+            upgrade,
+            upgrade + " -Overwrite",
+            rollback,
+            action("uninstall"),
+        ),
+        ("首装", "诊断", "安全升级", "强制升级", "回滚", "卸载"),
         strict=True,
     ):
         need(re.fullmatch(form, cmd), line, title + "脚本、必填参数及允许的开关")
-    need(calls[1][0] == calls[0][0] + " -Overwrite", calls[1][1], "两种升级的目录参数")
+    need(calls[3][0] == calls[2][0] + " -Overwrite", calls[3][1], "两种升级的目录参数")
     need(
         all(
             name in parts[10]
@@ -305,6 +318,9 @@ def validate(text, level):
             if not target.startswith(("https://", "http://", "#")):
                 need((ROOT / target.split("#")[0]).exists(), 1, "本地链接")
         for name in (
+            "install.ps1",
+            "diagnose.ps1",
+            "uninstall.ps1",
             "upgrade.ps1",
             "rollback.ps1",
             "verify_upgrade.py",
@@ -315,7 +331,7 @@ def validate(text, level):
         need(
             "Overwrite" in (ROOT / "scripts/maintenance-entry.ps1").read_text("utf8"), 1, "强制参数"
         )
-    print("MANUAL.md: 10 sections, 5 Host templates, 9 CLI blocks, 3 maintenance calls", tag, level)
+    print("MANUAL.md: 10 sections, 5 Host templates, 9 CLI blocks, 6 maintenance calls", tag, level)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import release as rel  # noqa: E402
 import verify_release as v  # noqa: E402
 
 pytestmark = pytest.mark.component
-TAG = "v0.1.10"
+TAG = "v0.1.11"
 SHA = "a" * 40
 DEF = "d" * 40
 
@@ -166,6 +166,14 @@ def test_draft(batch, monkeypatch, fault):
         assert len(calls) == int(fault == "unknown")
 
 
+@pytest.mark.parametrize("version", ["0.1.11", "0.2.4"])
+def test_candidate_version(version):
+    import runpy
+
+    tag = runpy.run_path(str(ROOT / "tests/upgrade_roundtrip.py"))["candidate_tag"]
+    assert tag(f'[project]\nversion="{version}"') == "v" + version
+
+
 def test_contract():
     def read(name):
         return yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
@@ -175,6 +183,12 @@ def test_contract():
     assert list(read("validate")[True]) == ["workflow_call"]
     assert read("validate")["permissions"]["contents"] == "read"
     assert "validate" not in read("ci")["jobs"]
+    validate = (ROOT / ".github/workflows/validate.yml").read_text()
+    assert "scripts/check.py --level release" in validate
+    assert "'v0.1.7','v0.1.8','v0.1.9','v0.1.10'" in validate
+    assert "--candidate $env:TARGET" in validate
+    assert "uv build" not in str(read("release")["jobs"]["publish"])
+    assert set(read("release")[True]) == {"workflow_dispatch"}
     with pytest.raises(ValueError):
         v.packages(TAG, {v.EVIDENCE: b"bad"})
     for version, sha in v.HISTORY.items():
@@ -227,3 +241,36 @@ def test_new_draft(batch, monkeypatch):
     api["releases?per_page=100&page=1"].append(r)
     with pytest.raises(ValueError):
         rel.find_draft(TAG)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["ok", "tag", "draft", "prerelease", "repo", "failed", "missing", "asset", "pr", "target"],
+)
+def test_public_evidence(batch, fault):
+    api, r, info = batch
+    r["draft"] = fault == "draft"
+    r["prerelease"] = fault == "prerelease"
+    if fault == "tag":
+        api["commits/" + TAG]["sha"] = DEF
+    if fault == "repo":
+        api["actions/runs/1"]["repository"]["full_name"] = "wrong"
+    if fault == "pr":
+        api["actions/runs/1"]["event"] = "pull_request"
+    if fault == "failed":
+        api["actions/runs/2/attempts/3/jobs?per_page=100"]["jobs"][0]["conclusion"] = "failure"
+    if fault == "missing":
+        del api["actions/runs/2"]
+    if fault == "asset":
+        r["assets"][0]["size"] += 1
+    if fault == "target":
+        api["actions/runs/2/attempts/3/jobs?per_page=100"]["jobs"][0]["name"] = (
+            "validate / verify " + DEF
+        )
+    if fault == "ok":
+        assert v.official(TAG, SHA)[0] == info
+    else:
+        with pytest.raises((ValueError, KeyError)):
+            v.official(TAG, SHA)
+    with pytest.raises(KeyError):
+        v.official("v0.1.10", SHA)
