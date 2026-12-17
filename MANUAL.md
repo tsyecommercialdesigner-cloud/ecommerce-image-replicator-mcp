@@ -1,6 +1,6 @@
 # 使用手册
 
-> **候选版 v0.1.11，待发布**。现用版本请查看[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)。本候选的独立工具与首装见[第 2 节](#2-项目初始化)，升级、回滚和卸载见[第 5 节](#5-启动排障与更新)。
+> **[v0.1.11 已正式发布](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.11)**。独立工具与首装见[第 2 节](#2-项目初始化)，升级、回滚和卸载见[第 5 节](#5-启动排障与更新)。
 
 > v0.1.10 沿用 v0.1.8 的模型和工具契约。优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
 >
@@ -10,7 +10,18 @@
 
 ## v0.1.11 发行记录
 
-待确认。目标标签 v0.1.11、完整提交 `<待确认完整SHA>`、发布日期、Release 地址、附件大小与摘要、Windows 和 Linux 验收、面向 main 的合并候选 quality 与发布端到端及全量回归作业均须在公开后核对。下列候选命令暂不可执行。隔离演练不代表正式发行、Host 接入或供应商业务已验收。
+[v0.1.11 正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.11) 于 2026-12-17T12:20:52Z（北京时间 2026-12-17 20:20:52）公开。标签及独立安装、升级工具均对应提交 `8d63383d87fb224fcfce98e51eb7853dea9cfee2`。请用第 2 节的固定提交取得脚本。标签内的手册保留候选快照，发布结果见[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)。
+
+| 附件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| ecommerce_image_replicator_mcp-0.1.11-py3-none-any.whl | 74725 | 2d6b68695d1eb1e729ff25a06610153b9e15e8f37f611c9fe0e874721214a9d2 |
+| ecommerce_image_replicator_mcp-0.1.11.tar.gz | 562910 | 693bde446e3ffefb3efa1063b4297f73c6c9dbd01a040c5c03cd9d1184fa8d27 |
+| release-evidence.json | 2053 | 890f02d82e15f3a73c5c663f86f0375587305a919a71b03856f4226aecdd3bfa |
+
+- **CI 与发布**　[第三层合并候选 quality](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/50044887463/job/154278339019) 与实际合入提交的文件树一致。[第四层端到端验收与全量回归](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/50047671266/job/154294221740) 通过，Windows 727 项通过、1 项跳过，Linux 676 项通过、52 项跳过，覆盖率均为 89.31%。[受控发布](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/actions/runs/50051241808/job/154298104490) 沿用原草稿与冻结产物 `17114651363`，未重新构建。两个公开安装包与冻结文件逐字节一致。
+- **公开后本地安装**　Windows 隔离环境匿名下载并核对了上表三个附件。wheel 和源码包分别安装，依赖兼容性与 stdio 发现均通过，各返回 12 个工具、1 个资源、1 个提示。正式标签脚本的首装、诊断和卸载也已通过。
+- **升级与回滚**　在 Windows 上使用真实的 GitHub 发布证据，从 v0.1.7、v0.1.8、v0.1.9、v0.1.10 分别升级到 v0.1.11，再按各自记录回滚至原提交。四组均保留测试密钥、工作区、任务、产物、权限和新增回执，待处理任务恢复时未重复提交。另覆盖原虚拟环境缺失、显式覆盖后还原本地变更、安装目录缺失时回滚。
+- **验证范围**　本地使用隔离测试数据和模拟供应商。未修改生产安装，未验证真实 Host 接入或供应商业务，未发起收费请求。
 
 ## 历史版本 v0.1.10 发行记录
 
@@ -110,7 +121,7 @@ GitHub与PyPI用于下载源码和依赖，供应商域名用于业务请求，�
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$ExpectedCommit = '<待确认完整SHA>'
+$ExpectedCommit = '8d63383d87fb224fcfce98e51eb7853dea9cfee2'
 if ($ExpectedCommit -notmatch '^[a-f0-9]{40}$') { throw '请先取得正式发布的独立完整提交' }
 $Tools = 'D:\MCP-tools\replicator-v0.1.11'
 if (Test-Path -LiteralPath $Tools) { throw '工具目录已存在，先核对来源及版本，勿覆盖' }
@@ -127,7 +138,7 @@ if ($LASTEXITCODE -or $Changes) { throw '请使用同一提交的干净工具副
 在不存在或为空的目录运行一次。已有 Git 安装请跳到第 5 节。工具不得与安装根、工作区或备份重叠。
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\install.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '<待确认完整SHA>'
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\install.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '8d63383d87fb224fcfce98e51eb7853dea9cfee2'
 ```
 
 工具先在临时目录按锁准备依赖，再在目标路径执行 `uv sync --locked --no-dev` 并隔离验证协议。核对 `$LASTEXITCODE` 为零、`INSTALL_OK`、目标提交及路径。
@@ -611,7 +622,7 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 **安全升级（默认）**
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '<待确认完整SHA>' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator'
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '8d63383d87fb224fcfce98e51eb7853dea9cfee2' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator'
 ```
 
 遇真实修改、删除或暂存差异停止。仅能确认的文本换行差异可继续。显式 `-Overwrite:$false` 与缺省相同。
@@ -619,7 +630,7 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 **强制升级（仅经确认）**
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '<待确认完整SHA>' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator' -Overwrite
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '8d63383d87fb224fcfce98e51eb7853dea9cfee2' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator' -Overwrite
 ```
 
 仅替换已确认可恢复的非敏感已跟踪改动，分别保存索引和磁盘内容。不会把改动自动套回新版。私有路径、疑似密钥、未合并和未跟踪或忽略文件冲突均停止。无冲突文件留在原处。升级保留旧环境，分离头 detached HEAD 正常。
