@@ -389,15 +389,17 @@ def test_each_category_required(tmp_path, monkeypatch, fault):
 @pytest.mark.parametrize("fault", ["ok", "shadow", "version", "system", "lock", "entry"])
 def test_clean_install(monkeypatch, tmp_path, fault):
     uv = tmp_path / "uv"
-    monkeypatch.setattr(
-        policy.shutil, "which", lambda _: str(tmp_path if fault == "shadow" else uv)
-    )
+    # setup-uv reports .../uv even when Windows resolves it to .../uv.exe.
+    binary = uv.with_suffix(".exe") if os.name == "nt" else uv
+    found = tmp_path / "other" / binary.name if fault == "shadow" else binary
+    monkeypatch.setattr(policy.shutil, "which", lambda _: str(found))
     monkeypatch.setattr(policy, "git", lambda *_: "lock")
     calls = []
 
     def run(*cmd):
         calls.append(cmd)
         if "--version" in cmd:
+            assert cmd[0] == binary
             return "uv 0.12.9" if fault == "version" else "uv 0.12.23"
         if "-c" in cmd:
             return str(tmp_path if fault == "system" else tmp_path / "managed/cpython")
