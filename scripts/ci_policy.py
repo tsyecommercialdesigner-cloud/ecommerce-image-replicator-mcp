@@ -139,6 +139,9 @@ def plan(event, payload, ref, head):
 
 
 def check_toolchain(home, uv, run_cmd):
+    # setup-uv may omit the Windows executable suffix in its uv-path output.
+    if os.name == "nt" and uv.name.lower() == "uv":
+        uv = uv.with_suffix(".exe")
     if Path(shutil.which("uv") or "").resolve() != uv.resolve() or run_cmd(uv, "--version").split()[
         :2
     ] != ["uv", "0.12.23"]:
