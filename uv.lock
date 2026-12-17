@@ -607,6 +607,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "coverage" },
+    { name = "markdown-it-py" },
     { name = "mypy" },
     { name = "pip-audit" },
     { name = "pytest" },
@@ -630,6 +631,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "coverage", specifier = ">=7,<8" },
+    { name = "markdown-it-py", specifier = ">=4,<5" },
     { name = "mypy", specifier = ">=1.19" },
     { name = "pip-audit", specifier = ">=2.10" },
     { name = "pytest", specifier = ">=9,<10" },

@@ -14,9 +14,13 @@
 
 维护遇到 `PENDING` 时保持停服，按上次记录[只读诊断](MANUAL.md#一次只读诊断)，不要重复升级。首装缺依赖时先补齐，卸载前请迁出放在 `.venv` 中的自建脚本。详见[恢复与卸载](MANUAL.md#5-启动排障与更新)。
 
+首装返回 `INSTALL_OK` 并带有 `cleanup_warning` 时，安装已通过验证，无需重装。解除占用或核对权限后，仅清理提示中的 `eir-install-*` 临时目录，保留安装目录。若返回 `INSTALL_FAILED`，先按 `stage` 和 `recovery` 处理首个错误，再单独处理清理提示。
+
 开发与 CI 固定 uv 0.12.23，项目 Python 3.12.14。Windows 本轮已测 uv 0.12.7、0.12.8、0.12.9、0.12.23。当前支持下限 0.12.7，仍须能处理原版与目标锁文件及所需参数。可用 `-UvPath` 传专用 uv.exe 的绝对路径，预检与执行使用同一文件，无需更改系统 PATH。
 
 **v0.1.11 为待发布候选**，标签、完整 SHA 与正式验收待确认。现用版本请查[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)和[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)。候选命令暂不可执行。
+
+合入 main 仅表示具备发布候选资格。安装和两种升级按目标版本核验。v0.1.7～v0.1.9 核对登记版本和精确提交，v0.1.10 保留原 main 推送和发布验证，后续目标核对合并候选与实际发布验收。资格不明时停止。发布后优先单独回填主分支手册，不移动标签或覆盖附件。
 
 发布后按[固定标签安装](MANUAL.md#2-项目初始化)。从 v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升级时先停服，使用独立工具目录，按[第 5 节](MANUAL.md#5-启动排障与更新)执行一次 `scripts/upgrade.ps1`。默认保护本地修改，仅显式 `-Overwrite` 允许备份后替换已核准的改动。保留本次记录，需要恢复时单独用 `scripts/rollback.ps1`。成功后重启 Host 并只读核对旧任务。
 

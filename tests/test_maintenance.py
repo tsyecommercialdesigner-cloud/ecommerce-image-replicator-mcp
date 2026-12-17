@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -984,8 +985,22 @@ def test_install_and_uninstall_stop_before_writes(repo, monkeypatch):
 
 
 @pytest.mark.component
-def test_install_and_upgrade_share_target_check(tmp_path, monkeypatch):
-    monkeypatch.setitem(m.RELEASE, "official", lambda *args: (_ for _ in ()).throw(TimeoutError()))
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError(),
+        KeyError("missing"),
+        KeyError("actions/runs/1/attempts/3"),
+        ValueError("mismatch"),
+        m.urllib.error.HTTPError("", 429, "rate limit", {}, None),
+        m.urllib.error.HTTPError("", 403, "rate limit", {"X-RateLimit-Remaining": "0"}, None),
+    ],
+)
+def test_install_and_upgrade_share_target_check(tmp_path, monkeypatch, failure):
+    monkeypatch.setitem(m.RELEASE, "official", lambda *args: (_ for _ in ()).throw(failure))
+    if isinstance(failure, m.urllib.error.HTTPError):
+        with pytest.raises(m.Stop, match="限流.*无须登录"):
+            m.qualify("v0.1.11", "a" * 40)
     monkeypatch.setattr(m, "ROOT", tmp_path / "tools")
     dest = tmp_path / "missing"
     with pytest.raises(m.Stop, match="正式"):
@@ -1446,3 +1461,79 @@ def test_git_rollback_preserves_existing_data(repo, recovery, monkeypatch, capsy
     assert m.git(repo, "rev-parse", "HEAD") == data["source"]
     assert json.loads(recovery.read_bytes())["stage"] == "rolled_back"
     assert builds == ["trial", "trial", "refresh"]
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "code, failures, expected", [(32, 0, 1), (32, 1, 2), (32, 6, 5), (5, 1, 1)]
+)
+@pytest.mark.parametrize("failed", [True, False])
+def test_install_trial_cleanup(monkeypatch, code, failures, expected, failed):
+    calls = []
+
+    class Trial:
+        name = "fixture"
+
+        def cleanup(self):
+            calls.append(1)
+            if len(calls) <= failures:
+                error = PermissionError()
+                error.winerror = code
+                raise error
+
+    monkeypatch.setattr(m.tempfile, "TemporaryDirectory", lambda **kw: Trial())
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    status = {}
+    with pytest.raises(m.Stop, match="missing package") if failed else nullcontext():
+        with m.installation_trial(status):
+            if failed:
+                raise m.Stop("missing package")
+    assert len(calls) == expected
+    if failures >= expected:
+        assert "fixture" in status["cleanup_warning"]
+        assert ("解除占用" if code == 32 else "核对权限") in status["cleanup_warning"]
+    else:
+        assert not status
+
+
+@windows
+@pytest.mark.component
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("release_early", [True, False])
+def test_install_trial_windows_holder(tmp_path, monkeypatch, failed, release_early):
+    monkeypatch.setattr(m.tempfile, "tempdir", str(tmp_path))
+    status = {}
+    child = None
+
+    def release(_):
+        if release_early:
+            child.communicate(input="release", timeout=10)
+
+    monkeypatch.setattr(m.time, "sleep", release)
+    try:
+        with pytest.raises(m.Stop, match="missing package") if failed else nullcontext():
+            with m.installation_trial(status) as folder:
+                cwd = Path(folder) / "candidate"
+                cwd.mkdir()
+                child = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-c",
+                        "import sys; print('ready',flush=True); sys.stdin.read()",
+                    ],
+                    cwd=cwd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                assert child.stdout.readline().strip() == "ready"
+                if failed:
+                    raise m.Stop("missing package")
+        assert Path(folder).exists() != release_early
+        assert (folder in status.get("cleanup_warning", "")) != release_early
+    finally:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.communicate(timeout=10)

@@ -4,12 +4,13 @@ on:
     inputs:
       tag: {description: Stable version tag, required: true, type: string}
       target_sha: {description: Full main commit, required: true, type: string}
-      main_run_id: {description: Successful main push CI, required: true, type: string}
+      candidate_run_id: {description: Successful main PR or merge group CI, required: true, type: string}
       draft_id: {description: Existing draft ID to resume, type: string, default: ''}
       publish: {description: Explicit public authorization, type: boolean, default: false}
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 concurrency:
   group: release-publication
   cancel-in-progress: false
@@ -17,7 +18,7 @@ env:
   DRAFT_ID: ${{ inputs.draft_id }}
   TAG: ${{ inputs.tag }}
   TARGET: ${{ inputs.target_sha }}
-  MAIN_RUN: ${{ inputs.main_run_id }}
+  CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
 jobs:
   plan:
     if: github.ref == 'refs/heads/main'
@@ -53,6 +54,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

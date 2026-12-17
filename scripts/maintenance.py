@@ -13,7 +13,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
+import urllib.error
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -829,6 +831,20 @@ def qualify(tag, sha):
     try:
         RELEASE["official"](tag, sha)
     except Exception as exc:
+        if isinstance(exc, urllib.error.HTTPError) and (
+            exc.code == 429
+            or (
+                exc.code == 403
+                and (
+                    (exc.headers or {}).get("X-RateLimit-Remaining") == "0"
+                    or "Retry-After" in (exc.headers or {})
+                )
+            )
+        ):
+            raise Stop(
+                "请核对正式发布，GitHub 读取限流。等待额度恢复后重试，"
+                "或使用已有只读授权，无须登录 GitHub CLI"
+            ) from exc
         raise Stop("请核对正式发布、标签、验证作业、附件、网络和 GitHub 读取权限") from exc
 
 
@@ -890,6 +906,30 @@ def finish(status, action, **values):
     print(json.dumps(status, ensure_ascii=False))
 
 
+@contextmanager
+def installation_trial(status):
+    trial = tempfile.TemporaryDirectory(prefix="eir-install-")
+    try:
+        yield trial.name
+    finally:
+        # Windows may briefly hold the cloned directory after git exits.
+        for attempt in range(5):
+            try:
+                trial.cleanup()
+                break
+            except OSError as exc:
+                code = getattr(exc, "winerror", None)
+                if code == 32 and attempt < 4:
+                    time.sleep(0.1 * (attempt + 1))
+                    continue
+                reason = "解除占用" if code == 32 else "核对权限及路径"
+                status["cleanup_warning"] = (
+                    f"试装清理失败 ({type(exc).__name__} {code or exc.errno})，"
+                    f"请{reason}后仅清理临时目录 {trial.name}"
+                )
+                break
+
+
 def install(project, opt, status):
     tag, sha = opt["tag"], opt["commit"]
     status["stage"] = "核对首装目标"
@@ -903,7 +943,7 @@ def install(project, opt, status):
     target_release(tag, sha)
     check_lock(ROOT, sha)
     project.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
+    with installation_trial(status) as tmp:
         trial = Path(tmp) / "candidate"
         git(ROOT, "clone", "--no-local", "--no-checkout", ROOT, trial)
         git(trial, "switch", "--detach", sha)
@@ -1677,6 +1717,8 @@ def main() -> int:
                 hint = "保持停服，核对原解释器并补齐本次备份的恢复材料后，用同一记录显式回滚。"
         if status.get("action") == "install":
             hint = PROBE["HINTS"][code] + " 仅清理本次部分安装，核对目录后重试。"
+        if status.get("action") == "install" and detail.startswith("请核对正式"):
+            hint = detail + "。未写入目标。"
         if status.get("action") == "install" and code == "NOT_EMPTY":
             hint = PROBE["HINTS"][code]
         if status.get("stage") == "准备首装依赖":

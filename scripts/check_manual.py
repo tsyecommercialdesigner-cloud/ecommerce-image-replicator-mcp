@@ -13,9 +13,11 @@ from pathlib import Path
 import verify_release as vr
 import yaml
 from check_secrets import PATTERNS
-from ci_policy import bash_path
+from ci_policy import SHELLS, bash_path, code_blocks
+from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PARSERS = {"toml": tomllib.loads, "json": json.loads, "yaml": yaml.safe_load}
 SERVICE = "ecommerce-image-replicator"
 INSTALL = "D:/MCP/" + vr.PACKAGE
 PENDING = "<待确认完整SHA>"
@@ -34,7 +36,7 @@ def need(ok, line, rule):
         raise ValueError(f"MANUAL.md:{line} 请核对{rule}")
 
 
-def parse_shell(lang, code, line):
+def parse_shell(lang, code, line, document="MANUAL.md"):
     if lang == "powershell":
         command = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", PS]
         code = json.dumps([code])
@@ -50,7 +52,20 @@ def parse_shell(lang, code, line):
     rc = subprocess.run(
         command, input=code.encode(), capture_output=True, timeout=20, env=env
     ).returncode
-    need(not rc, line, lang + " 命令语法")
+    if rc:
+        raise ValueError(f"{document}:{line} 请核对{lang} 命令语法")
+
+
+def check_readme(text: str) -> None:
+    """Parse README examples using the same syntax checks as the manual, without execution."""
+    for lang, body, line in code_blocks(text):
+        if lang in SHELLS:
+            parse_shell(lang, body, line, "README.md")
+        elif lang in CONFIG_PARSERS:
+            try:
+                CONFIG_PARSERS[lang](body)
+            except (ValueError, yaml.YAMLError):
+                raise ValueError(f"README.md:{line} 请核对{lang} 示例") from None
 
 
 def provenance(tag, sha, head, git):
@@ -68,6 +83,30 @@ def provenance(tag, sha, head, git):
     diff = git("diff", "--no-renames", "--name-only", sha, head, "--").splitlines()
     need(diff == ["MANUAL.md"], 1, "回填范围或单独核实混改")
 
+    def instructions(ref):
+        manual = git("show", ref + ":MANUAL.md").replace(PENDING, sha)
+        before, marker, rest = manual.partition(f"\n## {tag} 发行记录\n")
+        need(marker and "\n## " in rest, 1, "回填发行段落")
+        # Keep the release notice and current evidence editable, not the operating steps.
+        before = re.sub(rf"(?m)^> .*?{re.escape(tag)}.*$", "> RELEASE", before, count=1)
+        return before, rest.split("\n## ", 1)[1]
+
+    need(instructions(sha) == instructions(head), 1, "回填夹带操作说明")
+
+
+def release_links(section):
+    """Use resolved destinations, never link labels, titles or unused definitions."""
+    for block in MarkdownIt("commonmark").parse(section):
+        in_link = False
+        for token in block.children or ():
+            if token.type == "link_open":
+                in_link = True
+                yield token.attrGet("href")
+            elif token.type == "link_close":
+                in_link = False
+            elif token.type == "text" and not in_link:
+                yield from re.findall(r"(?<![^\s|])https://[^\s|]+", token.content)
+
 
 def published(section, tag, sha):
     def git(*args):
@@ -80,14 +119,19 @@ def published(section, tag, sha):
     # Scope applies to the backfill itself. Later changes must not invalidate it.
     revision = git("log", "-1", "--format=%H", "--", "MANUAL.md")
     provenance(tag, sha, revision, git)
+    baseline = os.getenv("BASELINE")
+    if baseline and git("rev-parse", "HEAD:MANUAL.md") != git("rev-parse", baseline + ":MANUAL.md"):
+        paths = git("diff", "--no-renames", "--name-only", baseline, "HEAD", "--")
+        need(paths == "MANUAL.md", 1, "当前 PR 混入其他回填内容")
     info, date = vr.official(tag, sha)
     need(datetime.datetime.fromisoformat(date).tzinfo and date in section, 1, "发布时间及时区")
-    need("https://github.com/" + vr.REPO + "/releases/tag/" + tag in section, 1, "Release 链接")
-    for group in ("main", "release"):
-        job = info[group]
+    links = set(release_links(section))
+    need("https://github.com/" + vr.REPO + "/releases/tag/" + tag in links, 1, "Release 链接")
+    need(info["target"] == sha, 1, "发行目标")
+    for job in vr.verification_jobs(info):
         need(
             f"https://github.com/{vr.REPO}/actions/runs/{job['run_id']}/job/{job['job_id']}"
-            in section,
+            in links,
             1,
             "验证作业",
         )
@@ -115,7 +159,9 @@ def validate(text, level):
     need(
         [x["version"] for x in lock["package"] if x["name"] == vr.PACKAGE] == [tag[1:]], 1, "锁版本"
     )
-    need(tag in (ROOT / "README.md").read_text("utf8"), 1, "README 版本")
+    readme = (ROOT / "README.md").read_text("utf8")
+    need(tag in readme, 1, "README 版本")
+    check_readme(readme)
     titles = [
         "环境准备",
         "项目初始化",
@@ -167,15 +213,15 @@ def validate(text, level):
         "启动模板",
     )
     examples = []
-    for m in re.finditer(r"(?ms)^```(\w+)\n(.*?)^```", text):
-        lang, body = m.groups()
-        line = 1 + text.count("\n", 0, m.start())
-        if lang in ("powershell", "bash", "zsh"):
+    for lang, body, line in code_blocks(text):
+        if lang in ("", "text"):
+            continue
+        if lang in SHELLS:
             parse_shell(lang, body, line)
             examples.append((lang, body, line))
             continue
         try:
-            parse = {"toml": tomllib.loads, "json": json.loads, "yaml": yaml.safe_load}[lang]
+            parse = CONFIG_PARSERS[lang]
             data = parse(body)
             if not templates:
                 continue
@@ -342,6 +388,6 @@ if __name__ == "__main__":
     except Exception as exc:
         raise SystemExit(
             str(exc)
-            if str(exc).startswith("MANUAL.md:")
+            if str(exc).startswith(("MANUAL.md:", "README.md:"))
             else "MANUAL.md:1 请核对版本、工具、正式证据和必需章节"
         ) from None
