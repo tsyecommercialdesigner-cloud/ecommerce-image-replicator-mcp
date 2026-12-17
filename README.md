@@ -112,7 +112,7 @@ v0.1.8 恢复保护会在发送前一并保存分析意图、原分析键和批�
 
 使用已核实的固定版本维护副本。成员按对应版本 MANUAL 第 2、5 节操作。首次安装用 `install.ps1`，仅选择空目录。启动异常先用 `diagnose.ps1 -ProjectDir <安装目录>`，有本次记录时加 `-Record`。只报告脱敏阶段、未验证项和下一步，勿查源码、遍历宿主配置或提交生成任务。诊断不会修复或验证远端凭据。停服后按授权运行 `uninstall.ps1`，保留密钥、状态、工作区、图片和恢复资料，注册项另行确认。已有任务先按原标识只读查询。
 
-<!-- Temporary dev quality check 3. Do not merge. -->
+<!-- Temporary dev quality check 4. Do not merge. -->
 ```bash
-if then
+echo quality-check
 ```
