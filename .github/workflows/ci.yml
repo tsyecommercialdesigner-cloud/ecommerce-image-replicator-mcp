@@ -1,9 +1,8 @@
 name: CI
 on:
-  push:
-    branches: [dev, main]
   pull_request:
-    branches: [main]
+    branches: [dev, main]
+    types: [opened, reopened, synchronize]
   merge_group:
     types: [checks_requested]
 permissions:
@@ -20,6 +19,7 @@ jobs:
       reason: ${{ steps.select.outputs.reason }}
       base: ${{ steps.select.outputs.base }}
       head: ${{ steps.select.outputs.head }}
+      digest: ${{ steps.select.outputs.digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -27,12 +27,19 @@ jobs:
           persist-credentials: false
       - id: select
         run: python scripts/ci_policy.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: candidate.json
+          if-no-files-found: error
   checks:
+    name: checks ${{ matrix.os }} ${{ needs.plan.outputs.digest }}
     needs: plan
     # The published manual links to the main and release validation jobs.
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       windows: ${{ steps.report.outputs.windows }}
       linux: ${{ steps.report.outputs.linux }}
@@ -46,23 +53,31 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+      - id: uv
+        uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
         with:
           version: '0.12.23'
-          python-version: '3.12'
+          python-version: '3.12.14'
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: Verify clean managed installation (main integration)
+        if: needs.plan.outputs.level == 'main' && needs.plan.outputs.scope == 'regular'
+        env:
+          SETUP_UV: ${{ steps.uv.outputs.uv-path }}
+        run: python scripts/ci_policy.py --toolchain
       - run: uv sync --locked
       - name: Run current scope
         shell: bash
         env:
           BASELINE: ${{ needs.plan.outputs.base }}
+          CANDIDATE_DIGEST: ${{ needs.plan.outputs.digest }}
           SCOPE_REASON: ${{ needs.plan.outputs.reason }}
           LEVEL: ${{ needs.plan.outputs.level }}
           SCOPE: ${{ needs.plan.outputs.scope }}
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python scripts/ci_policy.py --confirm
           uv run --no-sync python scripts/check.py --level "$LEVEL" --scope "$SCOPE"
       - id: report
         shell: bash
@@ -75,6 +90,10 @@ jobs:
           level=os.environ["LEVEL"]
           with open(f".cache/validation/{level}.json") as f:
               data=json.load(f)
+          groups = {"unit","component"} if level == "dev" else {"contract","integration"}
+          results = data["categories"]
+          if set(results) != groups or any(r["tests"] <= 0 or r["exit"] for r in results.values()):
+              sys.exit(1)
           if (data["tests"]<=0 or data["sha"]!=os.environ["GITHUB_SHA"]
               or data["level"]!=level or data["scope"]!=os.environ["SCOPE"]
               or not data["steps"] or any(s["exit"] for s in data["steps"])):
@@ -92,7 +111,7 @@ jobs:
           include-hidden-files: true
   result:
     if: always()
-    name: ${{ github.ref == 'refs/heads/dev' && github.event_name == 'push' && 'dev checks' || 'quality' }}
+    name: quality
     needs: [plan, checks]
     runs-on: ubuntu-latest
     steps:
@@ -103,9 +122,11 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           CHECKS: ${{ needs.checks.result }}
           BASELINE: ${{ needs.plan.outputs.base }}
+          CANDIDATE_DIGEST: ${{ needs.plan.outputs.digest }}
           SCOPE_REASON: ${{ needs.plan.outputs.reason }}
           LEVEL: ${{ needs.plan.outputs.level }}
           SCOPE: ${{ needs.plan.outputs.scope }}
+          TARGET_BRANCH: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
           HEAD_SHA: ${{ needs.plan.outputs.head }}
         run: |
           test "$WINDOWS" = "$GITHUB_SHA"
@@ -113,9 +134,8 @@ jobs:
           test "$CHECKS" = success
           test "$HEAD_SHA" = "$GITHUB_SHA"
           test "$SCOPE" = regular || test "$SCOPE" = docs
-          if [ "$GITHUB_REF" = refs/heads/dev ] && [ "$GITHUB_EVENT_NAME" = push ]; then
-            test "$LEVEL" = dev
-          else
-            test "$LEVEL" = main
-            test "$LINUX" = "$GITHUB_SHA"
-          fi
+          case "$TARGET_BRANCH" in
+            dev|refs/heads/dev) test "$LEVEL" = dev ;;
+            main|refs/heads/main) test "$LEVEL" = main && test "$LINUX" = "$GITHUB_SHA" || exit 1 ;;
+            *) exit 1 ;;
+          esac

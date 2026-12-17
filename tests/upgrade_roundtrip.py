@@ -7,10 +7,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
+    "v0.1.10": "54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538",
     "v0.1.9": "2d7c1bca7bd875c256ad21335e7f9f57fc89f6f5",
     "v0.1.8": "4fc5cd50f3100727be0a56031892ee78e17a356b",
     "v0.1.1": "c85f396c559411a68bdd5a2cba4bbbe858ab3245",
@@ -46,6 +48,10 @@ def snapshot(paths):
                 "acl": acl(path),
             }
     return result
+
+
+def candidate_tag(project_toml):
+    return "v" + tomllib.loads(project_toml)["project"]["version"]
 
 
 def main():
@@ -107,7 +113,7 @@ def main():
     try:
         install, workspace = temporary / "installation", temporary / "workspace"
         workspace.mkdir()
-        real = args.candidate and args.baseline in {"v0.1.7", "v0.1.8", "v0.1.9"}
+        real = args.candidate and args.baseline in {"v0.1.7", "v0.1.8", "v0.1.9", "v0.1.10"}
         # Do not import a published target tag into candidate-only fixtures.
         clone_args = ["git", "clone", "--no-local", "--no-checkout"]
         if real:
@@ -126,7 +132,8 @@ def main():
             tools = temporary / "tools"
             run([*clone_args, ROOT, tools])
             run(["git", "switch", "--detach", candidate], tools)
-            target = "v0.1.10"
+            target = candidate_tag(run(["git", "show", candidate + ":pyproject.toml"], tools))
+            run(["git", "fetch", "--no-tags", ROOT, "tag", args.baseline], tools)
             # Only this disposable tool commit substitutes the remote release lookup.
             api = tools / "scripts/verify_release.py"
             with api.open("a", encoding="utf8") as f:
@@ -163,6 +170,86 @@ def main():
                 )
                 # Fixtures only: tag an unpublished candidate inside disposable clones.
                 run(["git", "tag", target, candidate], clone)
+        if real and args.baseline == "v0.1.10":
+            fresh = temporary / "fresh"
+            fresh.mkdir()
+
+            def entry(op, *args):
+                result = json.loads(
+                    run(
+                        [
+                            "pwsh",
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-File",
+                            tools / f"scripts/{op}.ps1",
+                            "-ProjectDir",
+                            fresh,
+                            *args,
+                        ]
+                    )
+                )
+                assert result["marker"].startswith(op.upper() + "_OK")
+                return result
+
+            entry("install", "-Tag", target, "-ExpectedCommit", candidate)
+            assert entry("diagnose")["checks"]["protocol"] == "通过"
+            (fresh / ".env").write_bytes(b"# retain")
+            (fresh / ".replicator").mkdir()
+            (fresh / ".replicator/state").write_bytes(b"local")
+            (fresh / "user.txt").write_bytes(b"keep")
+            (fresh / ".git" / "old-backup").write_bytes(b"restore")
+            retained_files = [
+                fresh / ".env",
+                fresh / ".replicator",
+                fresh / "user.txt",
+                fresh / ".git" / "old-backup",
+            ]
+            inventory = snapshot(retained_files)
+            assert entry("uninstall")["processes"]
+            assert inventory == snapshot(retained_files)
+            assert not (fresh / ".venv").exists() and not (fresh / "pyproject.toml").exists()
+            assert (fresh / ".env").read_bytes() == b"# retain" and (
+                fresh / ".replicator/state"
+            ).read_bytes() == b"local"
+            report["fresh_install_diagnose_uninstall"] = True
+            # A second installation has no local business data. Displace the entire
+            # checkout, including .git and the retained environment, before rollback.
+            fresh = temporary / "empty-instance"
+            run([*clone_args, ROOT, fresh])
+            run(["git", "fetch", "--no-tags", ROOT, "tag", args.baseline], fresh)
+            run(
+                [
+                    "git",
+                    "remote",
+                    "set-url",
+                    "origin",
+                    run(["git", "remote", "get-url", "origin"], tools),
+                ],
+                fresh,
+            )
+            run(["git", "switch", "--detach", args.baseline], fresh)
+            run(["git", "tag", target, candidate], fresh)
+            run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12.14"], fresh)
+            folder = temporary / "external"
+            upgraded = entry(
+                "upgrade",
+                "-Tag",
+                target,
+                "-ExpectedCommit",
+                candidate,
+                "-BackupRoot",
+                folder,
+                "-NoWorkspace",
+            )
+            fresh.rename(temporary / "unavailable-root")
+            restored = entry("rollback", "-Record", folder / upgraded["backup_id"] / "record.json")
+            assert restored["backup_id"] == upgraded["backup_id"] and restored["rebuilt"]
+            assert run(["git", "rev-parse", "HEAD"], fresh) == TARGETS[args.baseline]
+            assert run(["git", "remote", "get-url", "origin"], fresh) == run(
+                ["git", "remote", "get-url", "origin"], tools
+            )
+            report["missing_root"] = True
         record_path = None
         for phase, tag in phases:
             before = snapshot(retained)
@@ -192,6 +279,11 @@ def main():
                     )
                 else:
                     command.extend(["-Record", record_path])
+                    if args.baseline == "v0.1.8":
+                        old_env = Path(json.loads(record_path.read_text("utf8"))["saved_env"])
+                        assert old_env.resolve().is_relative_to(temporary.resolve())
+                        old_env.rename(temporary / "unavailable")
+                        report["missing_env"] = True
                 if phase == "upgrade" and args.baseline == "v0.1.9":
                     command.append("-Overwrite")
                     (install / "README.md").write_bytes(b"staged\n")

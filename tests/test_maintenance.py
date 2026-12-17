@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -533,7 +534,7 @@ def test_manual_precheck(maintenance_tools, action, tmp_path):
         assert result["code"] == code and result["switched"] is False
         assert not (tmp_path / "backup").exists()
 
-    invoke("PROJECT_NOT_FOUND")
+    invoke("PROJECT_NOT_FOUND" if action == "upgrade" else "RECORD_INVALID")
     project.mkdir()
     original = project / "sample"
     original.write_bytes(b"unchanged")
@@ -646,6 +647,8 @@ def test_one_record_round_trip(repo, tmp_path, monkeypatch, failure):
     monkeypatch.setattr(m, "verify_environment", check)
     opt = dict(
         action="upgrade",
+        materials={"source": source, "data_format": "unchanged"},
+        point=lambda path: None,
         commit=target,
         tag="v0.1.9",
         workspaces=[str(workspace)],
@@ -674,11 +677,16 @@ def test_one_record_round_trip(repo, tmp_path, monkeypatch, failure):
         m.load_record(tmp_path / "other", record, target)
     saved = Path(json.loads(record.read_text("utf8"))["saved_env"]) / "Scripts/python.exe"
     saved.rename(saved.with_suffix(".off"))
-    with pytest.raises(m.Stop, match="OLD_ENV_MISSING"):
-        m.load_record(repo, record, target)
+    assert m.load_record(repo, record, target)["source"] == source
     saved.with_suffix(".off").rename(saved)
     (workspace / "receipt").write_bytes(b"pending")
-    m.maintain(repo, dict(action="rollback", record=str(record), workspaces=[], states=[]), {})
+    m.maintain(
+        repo,
+        dict(
+            action="rollback", record=str(record), workspaces=[], states=[], point=lambda path: None
+        ),
+        {},
+    )
     assert head == source and python.read_bytes() == b"original"
     assert (workspace / "receipt").read_bytes() == b"pending"
     assert (workspace / "success.png").read_bytes() == b"image"
@@ -835,3 +843,697 @@ def test_private_package(tmp_path, wheel, name):
     else:
         with pytest.raises(ValueError, match="Unsafe archive|Private template"):
             candidate.check_archive(path, "0.1.10")
+
+
+@pytest.mark.parametrize("version", ["0.1.7", "0.1.8", "0.1.9", "0.1.10"])
+def test_source_matrix(version, monkeypatch):
+    sha = m.KNOWN[version]
+    m.require_source(version, sha)
+    assert ("0.1.10" not in m.RELEASE["HISTORY"]) and len(sha) == 40
+    with pytest.raises(m.Stop):
+        m.require_source(version, "f" * 40)
+
+    def show(root, action, ref):
+        return (
+            ("[project]" if ref.endswith("toml") else "[[package]]")
+            + chr(10)
+            + f'name="{m.PACKAGE}"'
+            + chr(10)
+            + f'version="{version if ref.endswith("toml") else "0"}"'
+        )
+
+    monkeypatch.setattr(m, "git", show)
+    with pytest.raises(m.Stop, match="锁"):
+        m.project_version(ROOT, sha)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "version,flags,ok", [("0.12.6", True, False), ("0.12.7", True, True), ("0.12.23", False, False)]
+)
+def test_uv_selection(tmp_path, version, flags, ok, monkeypatch):
+    binary = tmp_path / "uv.exe"
+    binary.touch()
+    monkeypatch.setenv("REPLICATOR_UV", "")
+
+    def invoke(*args):
+        assert os.environ["REPLICATOR_UV"] == str(binary)
+        if args[1] == "--version":
+            return "uv " + version
+        return "--no-dev --locked --check --python --offline" if flags else "--check"
+
+    monkeypatch.setattr(m, "invoke", invoke)
+    if ok:
+        m.check_uv(dict(uv=str(binary)), {})
+    else:
+        with pytest.raises(m.Stop, match="UV_INVALID"):
+            m.check_uv(dict(uv=str(binary)), {})
+
+
+@windows
+@pytest.mark.component
+def test_interrupted_lock(tmp_path):
+    a, b = tmp_path / "absent", tmp_path / "second"
+    record = tmp_path / "external" / "record.json"
+    with m.exclusive(a) as save, m.exclusive(b):
+        save(record)
+        with pytest.raises(m.Stop):
+            with m.exclusive(a):
+                pass
+    with pytest.raises(m.Stop, match="PENDING"):
+        with m.exclusive(a):
+            pass
+    with m.exclusive(a, record) as save:
+        save(None)
+    with m.exclusive(a):
+        assert not a.exists()
+
+
+@pytest.mark.component
+def test_record_without_install(tmp_path, monkeypatch):
+    root = tmp_path / "missing"
+    folder = tmp_path / ("replicator-" + "d" * 32)
+    folder.mkdir()
+    record = folder / "record.json"
+    source = m.KNOWN["0.1.10"]
+    data = dict(
+        format=3,
+        source=source,
+        target="c" * 40,
+        tool="d" * 40,
+        project=str(root),
+        backup=str(folder),
+        backup_id=folder.name,
+        stage="switching",
+        last_completed=5,
+        failure_stage="switch",
+        states=[],
+        workspaces=[],
+        data_format="unchanged",
+        saved_env=str(root / ".git" / folder.name / "environment"),
+        verified=False,
+    )
+    monkeypatch.setattr(m, "git", lambda *args: data["tool"])
+    m.atomic(record, data)
+    status = {}
+    assert m.describe_record(root, record, status) == data
+    assert status["failure_stage"] == "switch" and not status["backup_verified"]
+    with pytest.raises(m.Stop):
+        m.load_record(root, record, None)
+    data["format"] = 2
+    m.atomic(record, data)
+    with pytest.raises(m.Stop, match="OLD_RECORD"):
+        m.record_info(root, record)
+    assert not root.exists()
+
+
+@pytest.mark.component
+def test_bad_lock_revision(monkeypatch):
+    monkeypatch.setattr(m, "git", lambda *a: "version=2")
+    with pytest.raises(m.Stop, match="UV_INVALID"):
+        m.check_lock(ROOT, "a" * 40)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("action", ["install", "diagnose", "uninstall"])
+def test_new_entrances_reject_overwrite(maintenance_tools, tmp_path, action):
+    p = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-File",
+            maintenance_tools / f"scripts/{action}.ps1",
+            "-ProjectDir",
+            tmp_path,
+            "-Overwrite",
+        ],
+        capture_output=True,
+    )
+    assert p.returncode and not p.stdout and json.loads(p.stderr)["code"] == "PARAMETER_INVALID"
+
+
+@windows
+@pytest.mark.integration
+def test_install_and_uninstall_stop_before_writes(repo, monkeypatch):
+    with pytest.raises(m.Stop, match="NOT_EMPTY"):
+        m.install(repo, dict(tag="v0.1.11", commit="c" * 40), {})
+    original = (repo / "data.md").read_bytes()
+    monkeypatch.setattr(m, "idle", lambda *args: (_ for _ in ()).throw(m.Stop("busy")))
+    with pytest.raises(m.Stop, match="busy"):
+        m.uninstall(repo, {}, {})
+    assert (repo / "data.md").read_bytes() == original
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError(),
+        KeyError("missing"),
+        KeyError("actions/runs/1/attempts/3"),
+        ValueError("mismatch"),
+        m.urllib.error.HTTPError("", 429, "rate limit", {}, None),
+        m.urllib.error.HTTPError("", 403, "rate limit", {"X-RateLimit-Remaining": "0"}, None),
+    ],
+)
+def test_install_and_upgrade_share_target_check(tmp_path, monkeypatch, failure):
+    monkeypatch.setitem(m.RELEASE, "official", lambda *args: (_ for _ in ()).throw(failure))
+    if isinstance(failure, m.urllib.error.HTTPError):
+        with pytest.raises(m.Stop, match="限流.*无须登录"):
+            m.qualify("v0.1.11", "a" * 40)
+    monkeypatch.setattr(m, "ROOT", tmp_path / "tools")
+    dest = tmp_path / "missing"
+    with pytest.raises(m.Stop, match="正式"):
+        m.install(dest, dict(tag="v0.1.11", commit="a" * 40), {})
+    assert not dest.exists()
+    for overwrite in [True, False]:
+        monkeypatch.setattr(m, "git", lambda *args: m.KNOWN["0.1.10"])
+        monkeypatch.setattr(m, "project_version", lambda *args: "0.1.10")
+        with pytest.raises(m.Stop, match="正式"):
+            m.prepare_upgrade(
+                dest,
+                dict(
+                    tag="v0.1.11",
+                    commit="a" * 40,
+                    backup=str(tmp_path / "backup"),
+                    overwrite=overwrite,
+                    states=[],
+                    workspaces=[],
+                ),
+                {},
+            )
+        assert not (tmp_path / "backup").exists()
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("missing", ["bundle", "cache", "data"])
+def test_incomplete_recovery_stops_before_checkout(tmp_path, monkeypatch, missing):
+    project = tmp_path / "absent"
+    bundle = tmp_path / "original.bundle"
+    bundle.write_bytes(b"copy")
+    cache = tmp_path / "dependencies"
+    if missing != "cache":
+        cache.mkdir()
+    data = dict(
+        bundle=bundle.name,
+        cache=cache.name,
+        python=str(tmp_path / "python.exe"),
+        bundle_sha256=m.digest(bundle),
+        python_version="3.12.14",
+        files={str(tmp_path / "workspace"): {}},
+    )
+    Path(data["python"]).touch()
+    if missing == "bundle":
+        bundle.write_bytes(b"damaged")
+    monkeypatch.setattr(m, "load_record", lambda *args: data)
+    monkeypatch.setattr(m, "invoke", lambda *args: "3.12.14")
+    monkeypatch.setattr(m, "git", lambda *args: pytest.fail("must not switch"))
+    with pytest.raises(m.Stop, match="DATA_MISSING" if missing == "data" else "RECOVERY_MISSING"):
+        m.recover_root(project, tmp_path / "record.json", {})
+    assert not project.exists()
+
+
+@pytest.mark.component
+def test_diagnose_missing_interpreter_is_read_only(tmp_path, monkeypatch):
+    root = tmp_path / "existing"
+    root.mkdir()
+    monkeypatch.setattr(m, "origin", lambda p: None)
+    monkeypatch.setattr(m, "git", lambda *args: m.KNOWN["0.1.10"])
+    monkeypatch.setattr(m, "changes", lambda *args: None)
+    monkeypatch.setattr(m, "project_version", lambda *args: "0.1.10")
+    monkeypatch.setattr(m, "probe_result", lambda *args: pytest.fail("no protocol"))
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    status = {}
+    with pytest.raises(m.Stop, match="解释器"):
+        m.diagnose(root, dict(workspaces=[], states=[]), status)
+    assert status["checks"]["dependencies"] == "异常"
+    assert status["checks"]["protocol"] == "未验证"
+    assert not list(root.iterdir())
+
+
+@pytest.fixture
+def recovery(repo, tmp_path, monkeypatch):
+    """Two local commits, an original bundle and a format 3 record. No remote access."""
+
+    def commit(version):
+        (repo / "pyproject.toml").write_text(
+            f'[project]\nname="{m.PACKAGE}"\nversion="{version}"\n'
+        )
+        (repo / "uv.lock").write_text(
+            f'version=1\n[[package]]\nname="{m.PACKAGE}"\nversion="{version}"\n'
+        )
+        m.git(repo, "add", "pyproject.toml", "uv.lock")
+        m.git(
+            repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            version,
+        )
+        return m.git(repo, "rev-parse", "HEAD")
+
+    source = commit("0.1.9")
+    monkeypatch.setitem(m.KNOWN, "0.1.9", source)
+    m.git(repo, "tag", "v0.1.9")
+    target = commit("0.1.10")
+    folder = tmp_path / "backups" / ("replicator-" + "a" * 32)
+    cache = folder / "dependencies"
+    cache.mkdir(parents=True)
+    bundle = folder / "original.bundle"
+    m.git(repo, "bundle", "create", bundle, "refs/tags/v0.1.9")
+    py = Path(sys._base_executable).resolve(strict=True)
+    record = folder / "record.json"
+    saved = repo / ".git" / folder.name / "environment"
+    m.atomic(
+        record,
+        dict(
+            format=3,
+            project=str(repo),
+            backup=str(folder),
+            backup_id=folder.name,
+            source=source,
+            target=target,
+            tool=m.git(m.ROOT, "rev-parse", "HEAD"),
+            saved_env=str(saved),
+            stage="complete",
+            last_completed=8,
+            data_format="unchanged",
+            bundle=bundle.name,
+            bundle_sha256=m.digest(bundle),
+            cache=cache.name,
+            python=str(py),
+            python_version=m.invoke(py, "--version"),
+            lock_sha256=m.hashlib.sha256(
+                m.git(repo, "show", source + ":uv.lock").encode()
+            ).hexdigest(),
+            files={},
+            source_copy=None,
+            states=[],
+            workspaces=[],
+            verified=True,
+        ),
+    )
+    current = repo / ".venv/Scripts/python.exe"
+    current.parent.mkdir(parents=True)
+    current.write_bytes(b"current")
+    (repo / ".env").write_bytes(b"# retained")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "outside"))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    return record
+
+
+@windows
+@pytest.mark.component
+@pytest.mark.parametrize("missing_root", [False, True])
+def test_recovery_materials_before_switch(repo, recovery, monkeypatch, missing_root):
+    cache = recovery.parent / "dependencies"
+    data = recovery.read_bytes()
+
+    def state():
+        return (
+            m.git(repo, "rev-parse", "HEAD"),
+            m.git(repo, "ls-files", "--stage"),
+            (repo / ".venv/Scripts/python.exe").read_bytes(),
+            (repo / ".env").read_bytes(),
+        )
+
+    before = state()
+    if missing_root:
+        repo.rename(repo.with_name("displaced"))
+    real = m.invoke
+
+    def invoke(*args, **kw):
+        if args[0] != "uv":
+            return real(*args, **kw)
+        env = kw["env"]
+        assert env["UV_OFFLINE"] == "1" and Path(env["UV_CACHE_DIR"]) == cache
+        assert not Path(env["UV_PROJECT_ENVIRONMENT"]).is_relative_to(repo)
+        if args[1] == "sync":
+            assert "--locked" in args and "--dry-run" not in args
+            assert m.git(kw["cwd"], "rev-parse", "HEAD") == m.KNOWN["0.1.9"]
+            m.require(all((cache / p).exists() for p in ("runtime", "build")), "missing")
+
+    monkeypatch.setattr(m, "invoke", invoke)
+    monkeypatch.setattr(m, "idle", lambda *_: None)
+    for material in ("runtime", "build"):
+        with pytest.raises(m.Stop, match="RECOVERY_MISSING"):
+            m.recover_root(repo, recovery, {})
+        assert recovery.read_bytes() == data
+        assert (not repo.exists()) if missing_root else state() == before
+        (cache / material).touch()
+    m.recover_root(repo, recovery, {})
+    assert m.git(repo, "rev-parse", "HEAD") == (m.KNOWN["0.1.9"] if missing_root else before[0])
+
+
+@windows
+@pytest.mark.component
+def test_saved_environment_checks_only_editable_build(repo, recovery, monkeypatch):
+    before = recovery.read_bytes()
+    data = json.loads(before)
+    python = Path(data["saved_env"]) / "Scripts/python.exe"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"saved")
+    cache = recovery.parent / "dependencies"
+    original = m.invoke
+    attempts = []
+
+    def invoke(*args, **kw):
+        if args[:3] != ("uv", "pip", "install"):
+            assert args[:2] != ("uv", "sync")
+            return original(*args, **kw)
+        assert "--no-deps" in args and "--editable" in args
+        assert kw["env"]["UV_OFFLINE"] == "1"
+        assert Path(kw["env"]["UV_CACHE_DIR"]) == cache
+        assert m.git(kw["cwd"], "rev-parse", "HEAD") == data["source"]
+        target = Path(args[args.index("--python") + 1])
+        assert target.is_file() and not target.is_relative_to(repo)
+        attempts.append(target)
+        m.require((cache / "build").exists(), "missing build dependency")
+
+    monkeypatch.setattr(m, "invoke", invoke)
+    index = m.git(repo, "ls-files", "--stage")
+    with pytest.raises(m.Stop, match="RECOVERY_MISSING"):
+        m.recover_root(repo, recovery, {})
+    assert recovery.read_bytes() == before and python.read_bytes() == b"saved"
+    assert m.git(repo, "rev-parse", "HEAD") == data["target"]
+    assert m.git(repo, "ls-files", "--stage") == index
+    assert (repo / ".venv/Scripts/python.exe").read_bytes() == b"current"
+    assert (repo / ".env").read_bytes() == b"# retained"
+    (cache / "build").touch()
+    m.recover_root(repo, recovery, {})
+    assert len(attempts) == 2 and all(not p.exists() for p in attempts)
+
+
+@windows
+@pytest.mark.component
+@pytest.mark.parametrize("case", ["README.md", "dependency", "custom", "no-env"])
+def test_uninstall_all_or_stop(repo, monkeypatch, case):
+    import win32con
+    import win32file
+
+    sha = m.git(repo, "rev-parse", "HEAD")
+    monkeypatch.setitem(m.KNOWN, "0.1.10", sha)
+    monkeypatch.setattr(m, "project_version", lambda *_: "0.1.10")
+    (repo / "README.md").write_bytes(b"readable")
+    m.git(repo, "add", "README.md")
+    m.git(
+        repo,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "readme",
+    )
+    monkeypatch.setitem(m.KNOWN, "0.1.10", m.git(repo, "rev-parse", "HEAD"))
+    original = m.invoke
+
+    def invoke(*args, **kw):
+        if args[0] == "pwsh":
+            return ""
+        if str(args[0]).endswith("python.exe"):
+            return "0.1.10"
+        return original(*args, **kw)
+
+    monkeypatch.setattr(m, "invoke", invoke)
+    env = repo / ".venv"
+    retained = [repo / "member-helper.ps1", repo / ".env", repo / ".git/backup"]
+    for p in retained:
+        p.write_bytes(b"keep")
+    custom = env / "Scripts/member-helper.ps1"
+    dep = env / "Lib/site-packages/example.py"
+    if case != "no-env":
+        record = dep.parent / "example.dist-info/RECORD"
+        record.parent.mkdir(parents=True)
+        record.write_bytes(b"example.py,,\nexample.dist-info/RECORD,,\n")
+        dep.write_bytes(b"pass")
+        (env / "Scripts").mkdir()
+        (env / "Scripts/python.exe").touch()
+        (env / "pyvenv.cfg").touch()
+    opts = dict(workspaces=[], states=[])
+    if case != "no-env":
+        from contextlib import ExitStack
+
+        status = {}
+        with ExitStack() as stack:
+            if case == "custom":
+                custom.write_bytes(b"keep")
+            else:
+                file = dep if case == "dependency" else repo / "README.md"
+                handle = win32file.CreateFile(
+                    str(file),
+                    win32con.GENERIC_READ,
+                    win32con.FILE_SHARE_READ,
+                    None,
+                    win32con.OPEN_EXISTING,
+                    0,
+                    None,
+                )
+                stack.callback(handle.Close)
+                assert file.read_bytes()
+            with pytest.raises(m.Stop, match="环境归属|卸载路径占用"):
+                m.uninstall(repo, opts, status)
+            assert status["removed"] == 0 and not m.git(repo, "ls-files", "--deleted")
+            assert dep.read_bytes() == b"pass"
+            if case == "custom":
+                assert custom.read_bytes() == b"keep"
+                custom.rename(repo / "migrated.ps1")
+    m.uninstall(repo, opts, {})
+    assert not env.exists() and not (repo / "README.md").exists()
+    assert all(p.read_bytes() == b"keep" for p in retained)
+
+
+@windows
+@pytest.mark.component
+@pytest.mark.parametrize("empty_dir", [False, True])
+def test_install_prepares_before_clone(repo, tmp_path, monkeypatch, empty_dir):
+    project = tmp_path / "destination"
+    if empty_dir:
+        project.mkdir()
+    sha = m.git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(m, "ROOT", repo)
+    monkeypatch.setattr(m, "target_release", lambda *_: None)
+    monkeypatch.setattr(m, "check_lock", lambda *_: None)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    package = cache / "dependency"
+    original = m.invoke
+
+    def invoke(*args, **kwargs):
+        if args[0] != "uv":
+            return original(*args, **kwargs)
+        assert args[1] == "sync" and "--locked" in args
+        if "--dry-run" in args:
+            return
+        env = kwargs["env"]
+        assert env["UV_OFFLINE"] == "1" and Path(env["UV_CACHE_DIR"]) == cache
+        if kwargs["cwd"] != project:
+            assert not Path(env["UV_PROJECT_ENVIRONMENT"]).is_relative_to(project)
+            assert not project.exists() or not any(project.iterdir())
+        m.require(package.exists(), "missing package")
+        (kwargs["cwd"] / "entry").write_text(str(kwargs["cwd"]), encoding="utf8")
+
+    def verify(path, commit, version):
+        assert (path / "entry").read_text("utf8") == str(project)
+        assert commit == sha and version == "0.1.10"
+
+    monkeypatch.setattr(m, "invoke", invoke)
+    monkeypatch.setattr(m, "verify_environment", verify)
+    opt = dict(tag="v0.1.10", commit=sha)
+    with pytest.raises(m.Stop, match="missing package"):
+        m.install(project, opt, {})
+    assert project.exists() == empty_dir
+    assert not empty_dir or not any(project.iterdir())
+    package.touch()
+    status = {}
+    m.install(project, opt, status)
+    assert status["marker"] == "INSTALL_OK"
+
+
+@windows
+@pytest.mark.component
+@pytest.mark.parametrize("case", ["failed", "unreadable", "mismatch"])
+def test_pending_reports_previous_only(repo, recovery, monkeypatch, capsys, case):
+    import base64
+
+    data = json.loads(recovery.read_bytes())
+    data.update(stage="rolling_back", last_completed=5, failure_stage="恢复原环境")
+    if case == "mismatch":
+        data["project"] = "other-private-instance"
+    m.atomic(recovery, data)
+    if case == "unreadable":
+        recovery.write_bytes(b"private contents")
+    before = recovery.read_bytes()
+    with m.exclusive(repo) as point:
+        point(recovery)
+
+    def blocked(options, status):
+        with m.exclusive(repo, status=status):
+            pytest.fail("pending not blocked")
+
+    monkeypatch.setattr(m, "execute", blocked)
+    payload = base64.b64encode(b'{"action":"upgrade"}').decode()
+    monkeypatch.setattr(sys, "argv", ["maintenance", payload])
+    assert m.main() == 1
+    out = capsys.readouterr()
+    assert not out.out and len(out.err.splitlines()) == 1
+    result = json.loads(out.err)
+    assert result["code"] == "PENDING" and not result["restart"]
+    assert "本次未开始" in result["recovery"] and "重试" not in out.err
+    assert "只读诊断" in out.err and "保持停服" in out.err
+    assert "private" not in out.err and "test clone" not in out.err
+    assert result["previous"] == dict(
+        backup_id=recovery.parent.name if case == "failed" else "未知",
+        last_completed=5 if case == "failed" else "未知",
+        failure_stage="恢复原环境" if case == "failed" else "未知",
+        current=data["target"],
+    )
+    assert recovery.read_bytes() == before
+    with m.exclusive(repo, recovery) as point:
+        point(None)
+    with m.exclusive(repo):
+        pass
+
+
+@windows
+@pytest.mark.integration
+def test_git_rollback_preserves_existing_data(repo, recovery, monkeypatch, capsys):
+    """Run a real local Git rollback. Package installation and protocol use stand-ins."""
+    data = json.loads(recovery.read_bytes())
+    tools = repo.with_name("tool checkout")
+    m.git(repo, "clone", "--no-local", repo, tools)
+    monkeypatch.setattr(m, "ROOT", tools)
+    data["tool"] = data["target"]
+    m.atomic(recovery, data)
+    original = Path(data["saved_env"]) / "Scripts/python.exe"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"previous")
+    real = m.invoke
+    builds = []
+
+    def invoke(*args, **kw):
+        if args[:3] == ("uv", "pip", "install"):
+            assert "--editable" in args and "--no-deps" in args
+            assert m.git(kw["cwd"], "rev-parse", "HEAD") == data["source"]
+            builds.append("refresh" if kw["cwd"] == repo else "trial")
+            m.require((recovery.parent / "dependencies/build").exists(), "backend unavailable")
+            return ""
+        return real(*args, **kw)
+
+    def verify(path, sha, version):
+        assert version == "0.1.9" and m.git(path, "rev-parse", "HEAD") == sha == data["source"]
+        assert (path / ".venv/Scripts/python.exe").read_bytes() == b"previous"
+
+    monkeypatch.setattr(m, "invoke", invoke)
+    monkeypatch.setattr(m, "verify_environment", verify)
+    monkeypatch.setenv("REPLICATOR_CHECK_ROOT", "")
+    monkeypatch.setenv("REPLICATOR_ACL_ROOT", "")
+    status = {}
+    before = recovery.read_bytes()
+    with m.exclusive(repo, recovery), pytest.raises(m.Stop, match="RECOVERY_MISSING"):
+        m.recover_root(repo, recovery, status)
+    assert recovery.read_bytes() == before and original.read_bytes() == b"previous"
+    assert m.git(repo, "rev-parse", "HEAD") == data["target"]
+    (recovery.parent / "dependencies/build").touch()
+    with m.exclusive(repo, recovery) as point:
+        m.recover_root(repo, recovery, status)
+        m.maintain(
+            repo,
+            dict(action="rollback", record=str(recovery), states=[], workspaces=[], point=point),
+            status,
+        )
+    assert (
+        json.loads(capsys.readouterr().out)["marker"]
+        == f"ROLLBACK_OK {data['source']} {data['backup_id']}"
+    )
+    assert (repo / ".env").read_bytes() == b"# retained"
+    assert m.git(repo, "rev-parse", "HEAD") == data["source"]
+    assert json.loads(recovery.read_bytes())["stage"] == "rolled_back"
+    assert builds == ["trial", "trial", "refresh"]
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "code, failures, expected", [(32, 0, 1), (32, 1, 2), (32, 6, 5), (5, 1, 1)]
+)
+@pytest.mark.parametrize("failed", [True, False])
+def test_install_trial_cleanup(monkeypatch, code, failures, expected, failed):
+    calls = []
+
+    class Trial:
+        name = "fixture"
+
+        def cleanup(self):
+            calls.append(1)
+            if len(calls) <= failures:
+                error = PermissionError()
+                error.winerror = code
+                raise error
+
+    monkeypatch.setattr(m.tempfile, "TemporaryDirectory", lambda **kw: Trial())
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    status = {}
+    with pytest.raises(m.Stop, match="missing package") if failed else nullcontext():
+        with m.installation_trial(status):
+            if failed:
+                raise m.Stop("missing package")
+    assert len(calls) == expected
+    if failures >= expected:
+        assert "fixture" in status["cleanup_warning"]
+        assert ("解除占用" if code == 32 else "核对权限") in status["cleanup_warning"]
+    else:
+        assert not status
+
+
+@windows
+@pytest.mark.component
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("release_early", [True, False])
+def test_install_trial_windows_holder(tmp_path, monkeypatch, failed, release_early):
+    monkeypatch.setattr(m.tempfile, "tempdir", str(tmp_path))
+    status = {}
+    child = None
+
+    def release(_):
+        if release_early:
+            child.communicate(input="release", timeout=10)
+
+    monkeypatch.setattr(m.time, "sleep", release)
+    try:
+        with pytest.raises(m.Stop, match="missing package") if failed else nullcontext():
+            with m.installation_trial(status) as folder:
+                cwd = Path(folder) / "candidate"
+                cwd.mkdir()
+                child = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-c",
+                        "import sys; print('ready',flush=True); sys.stdin.read()",
+                    ],
+                    cwd=cwd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                assert child.stdout.readline().strip() == "ready"
+                if failed:
+                    raise m.Stop("missing package")
+        assert Path(folder).exists() != release_early
+        assert (folder in status.get("cleanup_warning", "")) != release_early
+    finally:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.communicate(timeout=10)

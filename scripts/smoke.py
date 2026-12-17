@@ -47,7 +47,7 @@ async def pages(method, field):
 
 
 def check_identifiers(tools) -> None:
-    """The supported 0.1.7–0.1.10 contracts share both optional identifiers."""
+    """The supported 0.1.7–0.1.11 contracts share both optional identifiers."""
     for tool in tools:
         if tool.name not in {"execute_run", "get_run"}:
             continue
@@ -128,6 +128,7 @@ async def check(project: Path, workspace: Path | None, target: str) -> None:
                 "0.1.8",
                 "0.1.9",
                 "0.1.10",
+                "0.1.11",
             }:
                 if data.get("operational_limit_policy") != "opt-in-v1":
                     raise RuntimeError("Installed operational limit policy mismatch")

@@ -57,7 +57,6 @@ def main():
     reports.mkdir(parents=True, exist_ok=True)
     cache.mkdir(exist_ok=True)
     temp = Path(tempfile.mkdtemp(dir=cache, prefix="check-"))
-    xml = temp / "tests.xml"
     py = sys.executable
     result = {
         "level": level,
@@ -76,6 +75,7 @@ def main():
         if os.getenv("GITHUB_RUN_ID")
         else None,
         "run": os.getenv("GITHUB_RUN_ID"),
+        "categories": {},
         "steps": [],
         "tests": 0,
     }
@@ -98,38 +98,26 @@ def main():
         run(py, "scripts/check_manual.py", "--level", level)
         if docs:
             run(py, "scripts/check_secrets.py")
-            run(
-                py,
-                "-m",
-                "pytest",
-                "-q",
-                "tests/test_manual.py",
-                f"--basetemp={temp}/cases",
-                f"--junitxml={xml}",
-                "-m",
-                "component" if level == "dev" else "contract",
-            )
-            result["tests"] = validate_report(xml)
-        else:
-            tests = ["-q", f"--basetemp={temp}/cases", f"--junitxml={xml}"]
+        groups = ("unit", "component") if level == "dev" else ("contract", "integration")
+        for group in ("release",) if full else groups:
+            xml = temp / f"{group}.xml"
+            tests = ["-q", f"--basetemp={temp}/{group}", f"--junitxml={xml}"]
+            status = result["categories"][group] = {"tests": 0, "exit": 1}
             if full:
                 os.environ["COVERAGE_FILE"] = str(temp / ".coverage")
                 run(py, "-m", "coverage", "run", "--source=src", "-m", "pytest", *tests)
                 run(py, "-m", "coverage", "xml", "-o", str(reports / "coverage.xml"))
             else:
-                run(
-                    py,
-                    "-m",
-                    "pytest",
-                    *tests,
-                    "-m",
-                    "unit or component" if level == "dev" else "contract or integration",
-                )
-            result["tests"] = validate_report(xml)
+                if docs:
+                    tests.append("tests/test_manual.py")
+                run(py, "-m", "pytest", *tests, "-m", group)
+            count = validate_report(xml)
+            status.update(tests=count, exit=0)
+            result["tests"] += count
         return 0
     finally:
-        if xml.exists():
-            shutil.copyfile(xml, reports / f"{level}.xml")
+        for xml in temp.glob("*.xml"):
+            shutil.copyfile(xml, reports / f"{level}-{xml.name}")
         (reports / f"{level}.json").write_text(json.dumps(result, indent=2), encoding="utf8")
         print(json.dumps(result))
         remove_temporary(temp)

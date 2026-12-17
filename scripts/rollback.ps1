@@ -6,7 +6,7 @@
 请按 MANUAL.md 先核对独立工具副本。在普通 PowerShell 7 中运行一次。
 -ProjectDir <安装目录> -Record <原升级记录>
 多项目用 -Workspace 目录数组，自定义状态根用 -StateDir。显式直连用 -ProxyMode direct。
-失败立即停止，查看 stage 和 recovery。自动化调用请传递 $LASTEXITCODE。
+原目录丢失仍需指定原路径。格式 2 用原工具。只在 ROLLBACK_OK 后重启。失败立即停止，查看 stage 和 recovery。自动化调用请传递 $LASTEXITCODE。
 #>
 $tokens = $args
 $operation = 'rollback'

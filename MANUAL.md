@@ -1,6 +1,6 @@
 # 使用手册
 
-> **正式版 v0.1.10**。首次安装见[第 2 节](#2-项目初始化)。从 v0.1.7、v0.1.8 或 v0.1.9 升级及回滚见[第 5 节](#5-启动排障与更新)。
+> **候选版 v0.1.11，待发布**。现用版本请查看[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)。本候选的独立工具与首装见[第 2 节](#2-项目初始化)，升级、回滚和卸载见[第 5 节](#5-启动排障与更新)。
 
 > v0.1.10 沿用 v0.1.8 的模型和工具契约。优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
 >
@@ -8,7 +8,11 @@
 >
 > 遇到分析 `outcome_unknown` 或 `verify_analysis_outcome` 立即暂停该图。用 `preflight_run` 读取对应图和分析项的 `attempt_id`，请操作者核对。仅凭没有绘图编号不能断定分析免费。禁止改增量、迁移、改用备用模型或手填分析绕过核对。核实结果或明确接受重复收费风险后，按指南逐项准备恢复，执行另需授权。
 
-## v0.1.10 发行记录
+## v0.1.11 发行记录
+
+待确认。目标标签 v0.1.11、完整提交 `<待确认完整SHA>`、发布日期、Release 地址、附件大小与摘要、Windows 和 Linux 验收、面向 main 的合并候选 quality 与发布端到端及全量回归作业均须在公开后核对。下列候选命令暂不可执行。隔离演练不代表正式发行、Host 接入或供应商业务已验收。
+
+## 历史版本 v0.1.10 发行记录
 
 [正式版 v0.1.10](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.10) 于 2026-12-16T03:47:37Z（北京时间 2026 年 12 月 16 日 11:47:37）发布。标签与发行包对应的完整提交为 [`54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538)。标签内手册保留发布前快照，请使用[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)中的安装和升级命令。
 
@@ -52,10 +56,13 @@ Windows 验收分别从 v0.1.7 和 v0.1.8 升级并回滚，检查了配置、�
 
 使用与Host相同账号的普通PowerShell安装、检查和启动。安装父目录如需管理员授权，可单独准备该目录；不要长期以管理员身份运行Host。Windows运行目录继承业务工作区ACL，工作区应仅向需要访问任务数据的账号开放。
 
-建议普通 PowerShell 7、Git 2.23+（需支持 switch）、Python 3.12 和 uv 0.12.23。
-项目声明 Python 3.12+；CI 固定 Python 3.12、uv 0.12.23。官方 MCP Python SDK 锁定 2.3.0，
+使用 Windows 普通 PowerShell 7、Git 2.23+、独立 Python 3.12.14。维护前用 `uv python find --system --no-python-downloads 3.12.14` 确认解释器。缺失时先请维护者准备，保留原版解释器。
+开发和 CI 使用 uv 0.12.23。Windows 已隔离验证 0.12.7、0.12.8、0.12.9、0.12.23，低于 0.12.7 不支持。其他版本仍需通过锁格式和所需参数预检。可在维护命令末尾追加 `-UvPath 'D:\Tools\uv.exe'` 指定专用工具，重新预检。不要重写锁或修改全局 PATH。Linux 仅用于开发和协议检查，不支持这些 Windows 维护入口。
+官方 MCP Python SDK 锁定 2.3.0，
 服务类为 MCPServer；协议测试使用 2026-07-28 discover 流程、本地 stdio。
 已验证DSH宿主派生的客户端初始化；完整Host工具链和旧协议兼容性另计。需要 GitHub/PyPI 访问，业务 API 为 `ai.t8star.org`。
+
+**普通用户安装和升级无须注册 GitHub 账号，也无须安装 GitHub CLI 或执行 `gh auth login`。** 本仓库公开，按手册使用 Git 通过 HTTPS 获取源码即可。维护工具默认匿名访问 GitHub API 核验正式版本。多人共用出口 IP 时建议错开升级，遇到限流请看[匿名访问限流](#匿名访问限流)。
 
 安装根 `.env` 提供 `ZHENZHEN_GEMINILLM_API_KEY` 和 `ZHENZHEN_GPTIMAGEGEN_API_KEY`。
 逐字段 `.env` → 进程 → Windows 当前用户环境，仅缺失可回退；空值、重复、语法错误、
@@ -88,26 +95,44 @@ GitHub与PyPI用于下载源码和依赖，供应商域名用于业务请求，�
 
 ## 2. 项目初始化
 
-以下命令安装固定版本 v0.1.10，检出后先核对完整提交，再同步锁定依赖。
-先从仓库Release核对发布状态、两个成功作业及附件 release-evidence.json 中的 target；完整SHA必须对应该标签。
-仓库访问需成员自己的GitHub权限，不能把令牌拼入URL。D盘及运行账号须有相应空间与读写权限。
+### 取得独立维护工具
+
+首装、诊断、升级、回滚和卸载共用独立维护副本。保留该目录及原解释器直至回滚窗口结束。首装和升级前核对官方正式 Release、标签指向和独立取得的完整提交。合入 main 仅表示候选就绪，不能据此安装。发布后的手册回填提交不改变发行目标。
+
+| 要安装的目标 | 工具核对的依据 |
+| --- | --- |
+| v0.1.7、v0.1.8、v0.1.9 | 已登记的精确版本与提交，正式发行和标签指向 |
+| v0.1.10 | 原格式 1，目标 main 推送的 quality 与发布全量验收 |
+| v0.1.11 起 | 格式 2，合并前通过的第三层候选、实际合入提交及同批发行包的第四层验收 |
+
+在 v0.1.11 正式发布后使用以下命令。请先对照 Release、验证作业与附件 `release-evidence.json` 的 `target`。合并候选的 SHA 可以不同，工具会核对来源与内容。缺证、附件不符或无法读取时停止，不换旧规则。升级起点和 `-Overwrite` 都不改变目标资格。回滚只按原工具和本次记录恢复，不要求给旧版本补新证据。
+请确认 D 盘空间充足，运行账号对安装目录有读写权限。保留示例中的公开 HTTPS 地址，不要把令牌拼入 URL。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-New-Item -ItemType Directory -Path 'D:\MCP' -Force | Out-Null
-$ProjectDir = 'D:\MCP\ecommerce-image-replicator-mcp'
-if (Test-Path $ProjectDir) { throw '目录已存在，请使用更新流程。' }
-$ExpectedCommit = '54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538'
-if ($ExpectedCommit -notmatch '^[a-fA-F0-9]{40}$') { throw 'SHA格式不正确，停止安装' }
-git clone --branch v0.1.10 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $ProjectDir
-if ($LASTEXITCODE -ne 0) { throw 'clone 失败' }
-$ActualCommit = git -C $ProjectDir rev-parse HEAD
-if ($LASTEXITCODE -ne 0 -or $ActualCommit -ne $ExpectedCommit) { throw '提交不匹配，停止安装' }
-Set-Location $ProjectDir
-uv sync --locked --no-dev
-if ($LASTEXITCODE -ne 0) { throw '安装失败' }
-# 安装完成；凭据配置按下方两种方式选择，不自动创建空值.env。
+$ExpectedCommit = '<待确认完整SHA>'
+if ($ExpectedCommit -notmatch '^[a-f0-9]{40}$') { throw '请先取得正式发布的独立完整提交' }
+$Tools = 'D:\MCP-tools\replicator-v0.1.11'
+if (Test-Path -LiteralPath $Tools) { throw '工具目录已存在，先核对来源及版本，勿覆盖' }
+git clone --branch v0.1.11 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $Tools
+if ($LASTEXITCODE) { throw '取得工具失败' }
+$ActualCommit = git -C $Tools rev-parse HEAD
+if ($LASTEXITCODE -or $ActualCommit -ne $ExpectedCommit) { throw '工具版本错误' }
+$Changes = git -C $Tools status --porcelain
+if ($LASTEXITCODE -or $Changes) { throw '请使用同一提交的干净工具副本' }
 ```
+
+### 首次安装
+
+在不存在或为空的目录运行一次。已有 Git 安装请跳到第 5 节。工具不得与安装根、工作区或备份重叠。
+
+```powershell
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\install.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '<待确认完整SHA>'
+```
+
+工具先在临时目录按锁准备依赖，再在目标路径执行 `uv sync --locked --no-dev` 并隔离验证协议。核对 `$LASTEXITCODE` 为零、`INSTALL_OK`、目标提交及路径。
+
+若 `INSTALL_FAILED` 的阶段为“准备首装依赖”，目标仍为空或不存在。检查网络、包源和缓存，备齐依赖后可用原命令安装。若在写入目标后失败或中断，停止接入，先核实本次写入范围。只清理确认属于本次的部分安装，或换空目录，勿清空已有目录。
 
 凭据配置二选一：
 
@@ -133,6 +158,14 @@ Agent工作区按第8节准备输入；不覆盖已有业务文件。
 
 维护者执行 `uv sync --locked` 安装开发依赖后，可运行 `uv run --no-sync python scripts/check.py` 检查手册、单元和组件。追加 `--level main` 检查手册、契约及集成，追加 `--level release` 做全量检查，包括 Ruff、类型、文档、测试和覆盖率。构建用 `uv build`，依赖审计用 `uv run --no-sync pip-audit`。本地检查不会发布版本。
 
+### 一次只读诊断
+
+```powershell
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\diagnose.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp'
+```
+
+可追加 `-Workspace`、`-StateDir` 指定实际目录。安装根丢失时追加 `-Record` 和外部记录绝对路径查看恢复提示。核对退出码零和 `DIAGNOSE_OK`，逐项查看来源、依赖、协议、凭据、代理和路径。未提供的项目不代表已经检查。未配置密钥不影响本地发现，无法据此判断远端认证。`DIAGNOSE_FAILED` 先看 stage、code 和未验证项，向维护者提供脱敏结果。不会下载依赖、修复或重放任务。
+
 成员无需安装开发依赖即可执行下面的只读协议发现检查。超时为 45 秒，不请求供应商。
 
 ```powershell
@@ -140,7 +173,7 @@ uv --directory 'D:\MCP\ecommerce-image-replicator-mcp' run --no-sync python scri
 if ($LASTEXITCODE -ne 0) { throw '协议发现失败，停止接入Host' }
 ```
 
-任务模式启动无需业务目录；选择业务目录时该目录需已存在。成功输出按实际安装版本报告；正式v0.1.6为11个工具、1个资源、1个提示，v0.1.7 至 v0.1.10 均为 12 个工具；失败非零退出。该检查不执行绘图，也不代表具体Host联调通过。
+任务模式启动无需业务目录；选择业务目录时该目录需已存在。成功输出按实际安装版本报告；正式v0.1.6为11个工具、1个资源、1个提示，v0.1.7 至 v0.1.11 均为 12 个工具；失败非零退出。该检查不执行绘图，也不代表具体Host联调通过。
 默认任务模式的smoke不验证真实密钥、工作区写权限或供应商认证；真实密钥在执行/供应商查询入口读取校验。
 
 现有用户可以继续显式指定原业务工作区；默认目录改名不代表自动迁移。不要只切换路径后丢弃原`.replicator`，其中包含任务与供应商恢复记录。
@@ -160,7 +193,7 @@ if ($LASTEXITCODE -ne 0) { throw '升级保留验证失败' }
 另已对v0.1.5→v0.1.6目标→v0.1.5完成旧任务保留验证；维护者可用 `tests/upgrade_roundtrip.py --candidate v0.1.6 --baseline v0.1.5` 复现，须先获取v0.1.1至v0.1.6标签。
 详细范围见[保留验证记录](docs/UPGRADE-PRESERVATION.md)；不覆盖真实Host跨权限切换及任意未来版本降级。
 
-## 4. 客户端配置（v0.1.10）
+## 4. 客户端配置（v0.1.11）
 
 本节交付 Cherry Studio、Codex、Claude Code / Claude-3p、DSH 四类 Host 的本地 stdio 配置。
 **已发布v0.1.2的模板省略三项预算，旧版仍须配置正值才能生成。v0.1.3已改为opt-in-v1：省略即不限制，无需填写三个数值。**
@@ -349,7 +382,7 @@ CLI注册写用户作用域，见4.6；项目作用域使用上面的表手工�
 缺少profile时先按其Host初始化，不能用 `--from-default-profile` 重置用户已有profile。
 临时 `--patch` 只在该次CLI启动生效；持久合并后不要同时再加载相同overlay。
 
-启动后确认没有插件加载/连接错误，Agent应看到 `mcp__ecommerce-image-replicator__inspect_inputs` 等工具（正式v0.1.6共11个，v0.1.7 至 v0.1.10 均为 12 个）。
+启动后确认没有插件加载/连接错误，Agent应看到 `mcp__ecommerce-image-replicator__inspect_inputs` 等工具（正式v0.1.6共11个，v0.1.7 至 v0.1.11 均为 12 个）。
 权限预设若禁用工具，应按用户授权范围启用，不能直接开放所有收费工具。
 该版DSH桥接Tools与Resources，但不桥接MCP Prompts；需从资源/手册获取流程，不把缺少提示模板当作MCP断连。
 `--dump-config` 展示合成配置，可能包含其他插件私密字段，只在本机查看，不提交或共享完整输出。
@@ -508,7 +541,7 @@ Cherry Studio与Claude-3p使用本节GUI流程，没有交付虚构的专用CLI�
 模板均已交付，静态解析、参数一致性和CLI注册/配置合成与GUI端到端分别记录。
 本次不改成员真实Host配置、不调用收费API。完成自己的配置后，逐项检查：
 
-1. MCP启动日志无错误；工具可发现（正式v0.1.6为11个，v0.1.7 至 v0.1.10 均为 12 个），当前会话已启用该服务。
+1. MCP启动日志无错误；工具可发现（正式v0.1.6为11个，v0.1.7 至 v0.1.11 均为 12 个），当前会话已启用该服务。
 2. 用真实消费项目绝对路径调用inspect_inputs；文件缺失应返回可解释的检查结果。
 3. Resources/Prompts按Host各自能力检查；DSH不支持Prompts，不能要求它显示提示模板。
 4. 后续生成仍按第8节确认输入与预算；不能为测试连接自动提交绘图。
@@ -556,18 +589,29 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 供应商技术边界、权限/路径/哈希/格式校验、同工作区单执行锁和有限自动重试策略仍生效；不是无限自动收费重试或无条件自动验收。
 完整清单见[运行限制审计](docs/OPERATIONAL-LIMITS.md)。已发布v0.1.2仍遵从旧限制，需升级实际服务才能采用新策略。
 
-### 从 v0.1.7、v0.1.8 或 v0.1.9 升级至 v0.1.10
+### 从 v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升级至 v0.1.11
 
 **先准备**　在普通 PowerShell 7 中用实际服务账号执行。等待所有任务结束，停用相关 Host 的自动拉起并关闭 MCP。先查清每个实际业务目录、默认及自定义状态根。确保安装盘、备份盘可写且能同时容纳新旧环境和完整备份，备份根只允许本人和必要管理账号访问。非 Git 目录和 ZIP 请另建空目录按第 2 节安装，停服后保留原目录，手动合并私有配置并沿用原业务和状态路径，先只读确认历史记录可见。
 
-**取得工具**　从第 2 节的官方仓库按 `v0.1.10` 标签单独克隆到 `D:\MCP-tools\replicator-v0.1.10`，不要覆盖现有目录。维护工具与发布目标使用同一提交，完整 SHA 为 `54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538`。从正式 Release 独立核对工具与目标，用 `git -C D:\MCP-tools\replicator-v0.1.10 rev-parse HEAD` 核对完整提交，`git -C D:\MCP-tools\replicator-v0.1.10 status --porcelain` 应无输出。保留整个干净副本至回滚验收完成。工具使用 Git、uv、系统 Python 3.12 标准库和原仓库锁定的运行依赖，四个脚本与配套模块不得混用。需要 GitHub API、仓库和包源读取权限，私有仓库可用当前进程的 GH_TOKEN 只读授权，禁止写进命令。新目标缺少验证作业或附件就停止，历史标签只接受工具登记的完整提交。
+**取得工具**　照第 2 节只完成独立工具核对，不执行首装。不要从待切换实例内部运行，也不要只拷贝单个脚本。联系维护者时只提供操作、版本、失败阶段和脱敏错误码。
+
+| 步骤 | 继续条件 |
+|---|---|
+| 1 确认对象 | 原 Git 安装、来源、版本、目标 SHA 和路径已核对 |
+| 2 准备材料 | 空间足够，外部原提交和锁可用，专用依赖已离线试装 |
+| 3 停止写入 | 所有共用 Host 和写入者已停，无在途写入。不要强杀 |
+| 4 确认数据 | 列全工作区和状态根，保留原配置、权限及未决回执 |
+| 5 备份并验证 | 业务备份和必要的源码备份可回读，本次记录可定位 |
+| 6 切换版本 | 确认现场未变，切到目标 SHA，依锁安装 |
+| 7 判断迁移 | 本次数据格式相同，无需迁移。未知或不兼容则停 |
+| 8 独立验收 | 程序与依赖、隔离协议、数据保留全部通过后才能重启 |
 
 下列三种调用**按需单独运行**。将示例工作区换成实际目录。多个目录用同一 PowerShell 会话的调用运算符 `&` 并给 `-Workspace` 传路径数组，额外用 `-StateDir` 传自定义状态根数组。仅确认没有项目和历史记录时用 `-NoWorkspace` 替换工作区参数。默认按环境代理探测业务运行时，显式 `-ProxyMode direct` 仅用于该探测。不要删除或重写原有密钥、注册表、日志及成功图。
 
 **安全升级（默认）**
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.10\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.10 -ExpectedCommit '54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator'
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '<待确认完整SHA>' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator'
 ```
 
 遇真实修改、删除或暂存差异停止。仅能确认的文本换行差异可继续。显式 `-Overwrite:$false` 与缺省相同。
@@ -575,22 +619,43 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 **强制升级（仅经确认）**
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.10\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.10 -ExpectedCommit '54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator' -Overwrite
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '<待确认完整SHA>' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator' -Overwrite
 ```
 
 仅替换已确认可恢复的非敏感已跟踪改动，分别保存索引和磁盘内容。不会把改动自动套回新版。私有路径、疑似密钥、未合并和未跟踪或忽略文件冲突均停止。无冲突文件留在原处。升级保留旧环境，分离头 detached HEAD 正常。
 
 **结果判读**　立即查看 `$LASTEXITCODE` 和 JSON。仅零退出且 `UPGRADE_OK <标签> <完整SHA> <备份ID>` 匹配才算完成。按 backup_id 在备份根中定位本次子目录的 `record.json`，妥善保管。出现 `UPGRADE_FAILED`、非零或标志缺失时保持停服。切换前且现场完整可排除占用、路径、网络或备份错误后重试。已切换或已还原部分路径时先核对本次记录、原环境与数据兼容性。状态未知、清单损坏或新旧数据不兼容时保留现场，联系维护者，不猜测最近备份。
 
+**遇到 `PENDING` 先保持停服**　这表示本次维护未开始。即使本次 `switched=false`，上次也可能已经切换。不要删除锁或记录，也不要重复升级。
+
+1. 在原备份根下，按 `previous.backup_id` 找到对应子目录中的 `record.json`。查看上次最后完成步骤 `previous.last_completed`、失败阶段 `previous.failure_stage` 及当前磁盘提交 `previous.current`。
+2. 按第 3 节运行只读诊断，追加 `-Record` 并传入该文件的绝对路径，核对原版本、目标和当前状态。信息为“未知”、记录不匹配或上次回滚已中断时，保留现场，联系维护者。
+
 **显式回滚**　仅在上述条件满足时执行。只输入本次完整记录路径。若新增工作区或状态根，按升级参数补齐。旧版记录须使用当时留存的同版工具。
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.10\scripts\rollback.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Record (Read-Host '本次 record.json 的绝对路径')
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\rollback.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Record (Read-Host '本次 record.json 的绝对路径')
 ```
 
 先保护当前数据，再恢复原提交、原环境及本次保存的两层改动。新增任务和产物留在原处。核对零退出及 `ROLLBACK_OK <原完整SHA> <备份ID>`，回滚前另存当前数据。`ROLLBACK_FAILED` 时保持停服，保留记录和备份人工处理，不用旧库覆盖现有数据。
 
 **重启复核**　升级或回滚成功后重启实际 Host 的 MCP 子进程，核对服务版本、12 个工具、输入契约和原 workspace_mode、状态目录。只用 `get_run` 查询已有 run_id，检查产物路径及未决回执，不重新提交。独立协议检查不能证明 Host 已切换。
+
+**恢复边界**　格式 3 记录绑定原路径、工具和备份 ID。保留整个备份子目录和 Git 内的原环境。环境缺失可用专用材料离线恢复，安装根丢失且业务数据仍在时可按原路径恢复程序。记录错配、原数据缺失、路径冲突或材料不足时保持停服，联系维护者单独确认恢复范围。格式 2 使用原工具和原路径，禁止改写记录或反复重试。
+
+需要重建原环境时，工具先在安装目录外用本次备份离线试装。若在“离线预检原环境”阶段返回 `RECOVERY_MISSING`，当前安装与原记录仍保留。保持停服，请维护者核对原解释器并补齐同一备份的恢复材料，再用上面的命令指定同一个 `record.json`。不要拼用其他备份。
+
+### 安全卸载与迁出
+
+先停用共享实例的 Host 及自动启动，确认移除范围。按需另加实际 `-Workspace` 和 `-StateDir`。先把私有配置、状态、任务、图片和完整恢复材料按原权限保存在独立位置。
+
+工具会在删除前检查程序和依赖文件。若提示有文件被占用，关闭占用程序。若 `.venv` 中有无法确认归属的文件，先核实并迁出自己的脚本。上述预检失败时 `removed` 为 0。排除冲突后再执行卸载。若删除已开始后报错，先核对实际移除范围并联系维护者。
+
+```powershell
+& 'D:\MCP-tools\replicator-v0.1.11\scripts\uninstall.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp'
+```
+
+仅退出零且 `UNINSTALL_OK` 表示已移除确认归属的程序和专属依赖。核对保留数据、进程及启动文件夹提示。Git 历史、配置、业务文件和恢复资料继续保留。Host 注册和其他自启动项由操作者另行确认和移除。`UNINSTALL_FAILED` 时不要递归删除安装根。迁出时在新目录另行首装，沿用原数据路径，切换 Host 后先只读查询，再决定旧实例去留。支持范围限本节升级起点和本次目标，未承诺固定维护截止日。超出范围或停止支持前联系仓库维护者安排导出与迁移。
 
 ### 启动参数与保留边界
 
@@ -613,6 +678,7 @@ v0.1.3采用默认不限制的 `execution_limit_policy=opt-in-v1`。input-contra
 
 ## 6. 文件清单
 
+五个维护入口在独立副本 `scripts/` 内，共用 `maintenance-entry.ps1` 和 `maintenance.py`。外部备份含 `record.json`、`original.bundle`、专用依赖和保留数据。
 Git 跟踪 src、tests、pyproject、uv.lock、脚本、CI、规范和空密钥模板。
 `.venv`、缓存、构建、测试报告为生成物。业务工作区 `.replicator` 保存恢复状态和中间图像，
 `artifacts` 保存最终结果。入口 `python -m image_replicator`。本次计划提供源码包、wheel 和 release-evidence.json，不提供额外成员ZIP安装包。源码包采用显式白名单，不包含产品图、竞品图、业务brief、任务数据库或本地证据。
@@ -699,7 +765,7 @@ status=blocked。scheduled 只表示已安排执行，不代表生成成功，�
 工作区目录必须已存在，可由Agent在获授权的项目目录内准备 references/<group>、products、brief 和可选prompts。
 产品事实写brief/design.json；prompts/<group>.json是按自然顺序的一图一项增量数组；路径/样例见工作流契约。
 先读取replicator://input-contract和prepare_inputs，再调用inspect_inputs确认图片ID。
-下面是 v0.1.10 的 `prepare_run` 的完整参数示例。若仍使用 v0.1.7，请省略 image_model 或传 gpt-image-2.5-flare。路径换成实际项目；不提供selected_image_ids时选择全部，试样时务必传目标ID数组：
+下面是 v0.1.11 的 `prepare_run` 的完整参数示例。若仍使用 v0.1.7，请省略 image_model 或传 gpt-image-2.5-flare。路径换成实际项目；不提供selected_image_ids时选择全部，试样时务必传目标ID数组：
 
 ```json
 {
@@ -719,7 +785,7 @@ status=blocked。scheduled 只表示已安排执行，不代表生成成功，�
 Agent 根据 brief/产品图/竞品图，按 inspect_inputs 顺序写 prompts 数组，调用 prepare_run，
 检查 jobs 后调用 execute_run，再轮询 get_run。options.image_model 选择 flare 或 sunburst 系列；
 按预处理后画布长边自动选版本：<=1024 无后缀，1024 < 长边 <=2048 使用 -2k，
-2048 < 长边 <=4096 使用 -4k。逻辑档位由 jobs[].model 返回，v0.1.10 实际发送的型号见 jobs[].request_model。
+2048 < 长边 <=4096 使用 -4k。逻辑档位由 jobs[].model 返回，v0.1.11 实际发送的型号见 jobs[].request_model。
 当前以原始参考图的构图、对象和互动关系为基线；允许产品属性与品牌主题变化。v2 只反推缺失字段，再逐图生成、落盘和对照验收。产品事实和默认要求写入
 brief/design.json；Markdown 仅冻结留档，不再整段加入提示。完整 texts/scene 可以省去两类反推。
 相同冻结输入得到同一 thread_id；修改原文件需重新 prepare。
@@ -795,6 +861,26 @@ v0.1.4已修复v0.1.3的Windows并发目录创建期间，普通路径与扩展�
 
 ## 10. 常见问题
 
+### 匿名访问限流
+
+GitHub REST API 的匿名主额度通常为每个出口 IP 每小时 60 次请求。一次发行核验会发出多次请求，同一办公网络的成员可能共享额度。维护工具对 429 以及明确标有额度耗尽或重试时间的 403 提示限流。单凭“请核对正式发布”或 HTTP 403 无法判定限流。
+
+在运行维护工具的电脑上用普通 PowerShell 7 查询一次匿名额度。以下命令只读取 GitHub 状态，不会启动安装或升级。
+
+```powershell
+$quota = (Invoke-RestMethod -Uri 'https://api.github.com/rate_limit' -TimeoutSec 10 -ErrorAction Stop).resources.core
+[pscustomobject]@{
+  Remaining = $quota.remaining
+  ResetLocal = [DateTimeOffset]::FromUnixTimeSeconds($quota.reset).LocalDateTime
+}
+```
+
+- `Remaining` 为 0 时，等到本机时间 `ResetLocal` 之后再试。若能看到失败请求的响应头，以该响应为准。遇到 `Retry-After` 时至少等待指定秒数。
+- 仍有额度也可能触发次级限流。若 GitHub 明确提示次级限流但未给等待时间，至少等一分钟，再次受限就延长间隔。没有限流提示时，核对网络、代理、正式标签、完整 SHA 和附件。参见 [GitHub 限流说明](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)。
+- 重试前确认首装目录仍为空或不存在，或升级仍在切换前且现场完整。只重试对应的维护命令。若出现 `PENDING`、已切换或状态不明，保持停服，按[第 5 节](#5-启动排障与更新)诊断，不要反复升级或跳过发行核验。
+
+**可选认证**　频繁遇到匿名主额度不足时，可在单独的 PowerShell 7 窗口运行 `$env:GH_TOKEN = Read-Host 'GitHub 只读令牌' -MaskInput`，按提示输入本人可读取该公开仓库的令牌，再在同一窗口执行维护命令。结束后关闭该窗口。无需永久设置，勿把令牌写入项目 `.env`、Host 配置或日志。维护工具从进程读取 `GH_TOKEN`，不会自动读取 GitHub CLI 的登录状态。上面的匿名查询不使用该令牌。
+
 ### 分析失败应该修改哪里（v0.1.6）
 
 先get_run再preflight_run；按phase/error_code定位，不根据ValueError或blocked猜节点。完整阶段表和操作示例见[使用手册](docs/guidebook-of-ecommerce-image-replicator-mcp.md)。
@@ -825,9 +911,9 @@ preprocess/本地保存/已有绘图receipt/unknown等问题不通过分析恢�
 - 下载失败：补充授权域名后恢复已有任务。
 - 返回尺寸不符：已发布v0.1.6严格拒绝尺寸差异并保留raw。v0.1.7按实际输出触发补偿，比例误差 `max(实际宽×请求高, 实际高×请求宽)/min(...)-1` 不超过1%时归一化请求画布、裁去补边并还原原图精确宽高；超过时返回 `provider_canvas_aspect_mismatch`，不强拉伸。已有downloaded的v2任务使用原run_id和明确image_ids调用recover_postprocess，不重新prepare或execute。原文件、receipt与成功产物保留；缺raw不自动下载。详见[后处理恢复](docs/POSTPROCESS-RECOVERY.md)。
 - 安装失败：核对锁、uv/Python 与 TLS/包源，不删锁或关闭校验。
-- GitHub标签或权限错误：确认Release已公开、账号有仓库权限，并核对SOURCE_COMMIT；不可改装未核验开发HEAD。
+- GitHub 核验失败时，确认 Release 已公开、标签与完整 SHA 一致。遇到 403 或 429 可先查[匿名访问限流](#匿名访问限流)，不要改装未核验的开发分支。
 - Host无法发现：先执行smoke.py；模板只验证语法，Host产品、旧协议或CLI注册组合未联调。
-- 历史12张真实图像验收属于旧业务阶段；当前版本的本地、CI、安装及升级保留证据见[发行记录](#v0110-发行记录)，不据此宣称本版本真实API或Host联调通过。
+- 历史12张真实图像验收属于旧业务阶段；本版的本地、CI、安装及升级保留情况见[发行记录](#v0111-发行记录)，不据此宣称本版本真实API或Host联调通过。
 
 - git/uv命令不可用：确认安装及PATH，重新打开普通PowerShell；不要改为全局pip安装。
 - `.env`空字段遮蔽用户级密钥：填入实际值，或移除需回退的字段；不能以留空表示回退。
@@ -851,7 +937,7 @@ v0.1.0在管理员环境首次启动时可能创建仅SYSTEM、Administrators及
 已知展示问题：已发布v0.1.1的MCP serverInfo仍显示0.1.0，发行包及SOURCE_COMMIT为正确的0.1.1版本，Windows权限修复已包含。v0.1.2 已修复版本展示并验证与发行元数据一致；不覆盖v0.1.1附件。
 
 >
-**v0.1.10 逐图恢复顺序**
+**v0.1.11 逐图恢复顺序**
 
 若旧记录只保留部分成员信息，切换令牌上限后可能无法确认分析类型。保留原配置和任务号，先做离线核对。历史绑定丢失时，已记录的任务号仍可能属于其他图。即使状态为 `new`，历史中存在成功、未决或矛盾记录也应暂停。
 
@@ -861,6 +947,6 @@ v0.1.0在管理员环境首次启动时可能创建仅SYSTEM、Administrators及
 2. 迁移会保留可核实的原分析证据。切换令牌上限后先离线预检，已成功或核实的文字不重复请求。六次失败不会因换配置自动清零。只有确认要重试的失败项才列入 `retry_kinds`。未决项先核实对应 `attempt_id`，单独确认重复计费风险后才可选择重试。
 3. 即使没有成品，历史任务号仍须与操作键相符。`new` 回执带空任务号或空结果也须暂停。只沿有效 `recovery_run_id` 继续，同参数重入沿用原 `request_id`。父子关联缺失或相互矛盾时停止该图，向维护者报告原任务、图号和错误码。勿补写数据库、直接下载或换号重提。准备不会自动执行，执行前核对授权范围。
 
-> v0.1.10 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
+> v0.1.11 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
 
-v0.1.10 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。
+v0.1.11 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。
