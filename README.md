@@ -1,6 +1,6 @@
 # ecommerce-image-replicator-mcp
 
-> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
+> 自 v0.1.8 起，优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
 >
 > 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
 >
@@ -12,17 +12,19 @@
 
 ## 发布状态
 
+**[v0.1.11 正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.11)** 已于北京时间 2026-12-17 20:20:52 发布，标签指向 [`8d63383d87fb224fcfce98e51eb7853dea9cfee2`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/8d63383d87fb224fcfce98e51eb7853dea9cfee2)。Windows 和 Linux 发布验收通过。三个公开附件的 SHA-256、安装验证和作业链接见[发行记录](MANUAL.md#v0111-发行记录)。
+
+在 Windows 隔离环境中，wheel 和源码包均安装成功。使用正式版脚本完成了首装、诊断、卸载，以及从 v0.1.7 至 v0.1.10 四个版本分别升级和回滚。测试未调用真实供应商。
+
 维护遇到 `PENDING` 时保持停服，按上次记录[只读诊断](MANUAL.md#一次只读诊断)，不要重复升级。首装缺依赖时先补齐，卸载前请迁出放在 `.venv` 中的自建脚本。详见[恢复与卸载](MANUAL.md#5-启动排障与更新)。
 
 首装返回 `INSTALL_OK` 并带有 `cleanup_warning` 时，安装已通过验证，无需重装。解除占用或核对权限后，仅清理提示中的 `eir-install-*` 临时目录，保留安装目录。若返回 `INSTALL_FAILED`，先按 `stage` 和 `recovery` 处理首个错误，再单独处理清理提示。
 
 开发与 CI 固定 uv 0.12.23，项目 Python 3.12.14。Windows 本轮已测 uv 0.12.7、0.12.8、0.12.9、0.12.23。当前支持下限 0.12.7，仍须能处理原版与目标锁文件及所需参数。可用 `-UvPath` 传专用 uv.exe 的绝对路径，预检与执行使用同一文件，无需更改系统 PATH。
 
-**v0.1.11 为待发布候选**，标签、完整 SHA 与正式验收待确认。现用版本请查[最新正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/latest)和[主分支手册](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/blob/main/MANUAL.md)。候选命令暂不可执行。
-
 合入 main 仅表示具备发布候选资格。安装和两种升级按目标版本核验。v0.1.7～v0.1.9 核对登记版本和精确提交，v0.1.10 保留原 main 推送和发布验证，后续目标核对合并候选与实际发布验收。资格不明时停止。发布后优先单独回填主分支手册，不移动标签或覆盖附件。
 
-发布后按[固定标签安装](MANUAL.md#2-项目初始化)。从 v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升级时先停服，使用独立工具目录，按[第 5 节](MANUAL.md#5-启动排障与更新)执行一次 `scripts/upgrade.ps1`。默认保护本地修改，仅显式 `-Overwrite` 允许备份后替换已核准的改动。保留本次记录，需要恢复时单独用 `scripts/rollback.ps1`。成功后重启 Host 并只读核对旧任务。
+新用户按[固定标签安装](MANUAL.md#2-项目初始化)。从 v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升级时先停服，使用独立工具目录，按[第 5 节](MANUAL.md#5-启动排障与更新)执行一次 `scripts/upgrade.ps1`。默认保护本地修改，仅显式 `-Overwrite` 允许备份后替换已核准的改动。保留本次记录，需要恢复时单独用 `scripts/rollback.ps1`。成功后重启 Host 并只读核对旧任务。
 
 历史版本 [v0.1.8](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.8) 已于 2026-12-14 15:19（北京时间）正式发布，标签指向 [`4fc5cd50f3100727be0a56031892ee78e17a356b`](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/commit/4fc5cd50f3100727be0a56031892ee78e17a356b)。 Windows 和 Linux 验收通过，六份附件已核对 SHA-256。详见[安装、升级和附件校验](MANUAL.md)、[版本说明](docs/releases/v0.1.8.md)和[发布流程](docs/CI-CD.md)。
 
@@ -64,7 +66,7 @@ MCP配置见 [.mcp.json.example](.mcp.json.example)，四类Host完整JSON/TOML/
 Agent先读服务资源和提示，无需强制配置配套Skill、AGENTS.md或CLAUDE.md。
 
 - [v0.1.9 版本说明](docs/releases/v0.1.9.md)及[交付验证记录](MANUAL.md)。
-- [升级与回滚](MANUAL.md#5-启动排障与更新)：v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升至候选目标 v0.1.11（待发布） 及原版本恢复，保留密钥、原工作区模式、显式限制和状态目录。
+- [升级与回滚](MANUAL.md#5-启动排障与更新) 支持从 v0.1.7、v0.1.8、v0.1.9 或 v0.1.10 升至 v0.1.11 并按需回滚至原版本，保留密钥、原工作区模式、显式限制和状态目录。
 - [保留验证](docs/UPGRADE-PRESERVATION.md)：Windows隔离验证v0.1.1→v0.1.2→v0.1.1，原文件内容/ACL及任务记录保留，未重复提交。
 - [工作流契约](docs/WORKFLOW.md)与[复刻契约](docs/DESIGN-V2.md)：输入及验收边界。
 - [验证记录](docs/VALIDATION.md)与[开发交接](docs/HANDOFF.md)：验证范围及历史决策。
