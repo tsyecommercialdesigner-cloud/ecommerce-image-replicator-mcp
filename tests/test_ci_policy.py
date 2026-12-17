@@ -101,7 +101,11 @@ def test_routes_and_diff(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, "CHECKOUT", tmp_path)
     monkeypatch.setattr(policy, "ROOT", tmp_path)
     (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts/check_manual.py").touch()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "scripts/check_secrets.py").write_text("pass")
+    (tmp_path / "tests/test_manual.py").write_text("pass")
+    validator = tmp_path / "scripts/check_manual.py"
+    validator.write_text("def validate(): pass")
 
     def commit():
         policy.git("add", "-A")
@@ -124,44 +128,146 @@ def test_routes_and_diff(tmp_path, monkeypatch):
     (tmp_path / "old.py").rename(tmp_path / "README.md")
     head = commit()
 
-    def push(branch, old):
-        return policy.plan("push", dict(before=old, after=head), "refs/heads/" + branch, head)
+    def queued(branch, old):
+        group = dict(
+            base_ref="refs/heads/" + branch,
+            base_sha=old,
+            head_sha=head,
+            head_ref="refs/heads/queue",
+        )
+        return policy.plan("merge_group", dict(merge_group=group), group["head_ref"], head)
 
-    assert push("dev", base)["scope"] == "regular"
+    assert queued("dev", base)["scope"] == "regular"
     base = head
-    (tmp_path / "README.md").write_text("new")
+    (tmp_path / "README.md").write_text("new\n```powershell\nscripts/check.py\n```")
     head = commit()
-    assert push("main", base)["scope"] == "docs"
-    for old in (head, "0" * 40, "a" * 40):
-        assert push("main", old)["scope"] == "regular"
-    assert (
+    assert queued("main", base)["scope"] == "docs"
+    assert queued("dev", base)["required"] == ["windows"]
+    assert queued("main", base)["required"] == ["windows", "linux"]
+    doc = tmp_path / "README.md"
+    original = doc.read_text()
+    for language, scope in [("bash", "docs"), ("unsupported", "regular")]:
+        doc.write_text(original + f"\n```{language}\nif then\n```\n")
+        assert policy.docs_only(["README.md"]) == (scope == "docs")
+    doc.write_text(original)
+    validator.unlink()
+    assert queued("main", base)["scope"] == "regular"
+    validator.touch()
+    assert queued("dev", base)["scope"] == "regular"
+    validator.write_text("def validate(): pass")
+    for old in (head, "a" * 40):
+        assert queued("main", old)["scope"] == "regular"
+    with pytest.raises(ValueError):
+        queued("main", "0" * 40)
+    with pytest.raises(ValueError):
         policy.plan(
             "merge_group",
-            {"merge_group": dict(base_ref="refs/heads/main", base_sha=base, head_sha=head)},
-            "",
+            dict(
+                merge_group=dict(
+                    base_ref="refs/heads/dev", base_sha=base, head_sha=base, head_ref="queue"
+                )
+            ),
+            "queue",
             head,
-        )["level"]
-        == "main"
-    )
+        )
     with pytest.raises(ValueError):
-        push("feature", base)
+        queued("feature", base)
     with pytest.raises(ValueError):
         policy.plan("push", dict(before=base, after=base), "refs/heads/main", head)
+    base = head
+    (tmp_path / "README.md").rename(tmp_path / "MANUAL.md")
+    head = commit()
+    assert queued("main", base)["scope"] == "regular"
+    base = head
+    (tmp_path / "MANUAL.md").unlink()
+    head = commit()
+    assert queued("dev", base)["scope"] == "regular"
+    base = head
+    (tmp_path / "README.md").write_text("new\n```powershell\nscripts/check.py\n```")
     (tmp_path / "code.py").touch()
     head = commit()
-    assert push("dev", base)["scope"] == "regular"
+    assert queued("dev", base)["scope"] == "regular"
+
+
+def test_same_tree_advance_needs_live_check(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import verify_release as vr
+
+    monkeypatch.setattr(policy, "CHECKOUT", tmp_path)
+    git = policy.git
+    git("init", "-q")
+    tree = git("write-tree")
+
+    def commit(name, *parents):
+        return git(
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit-tree",
+            tree,
+            "-m",
+            name,
+            *[arg for p in parents for arg in ("-p", p)],
+        )
+
+    base = commit("base")
+    source = commit("source", base)
+    head = commit("candidate", base, source)
+    git("checkout", "-q", "--detach", head)
+    pr = dict(base=dict(ref="main", sha=base), head=dict(sha=source, ref="dev"))
+    event = dict(number=12, pull_request=pr)
+    plan = policy.candidate_plan(
+        policy.plan("pull_request", event, "refs/pull/12/merge", head), event
+    )
+    git("update-ref", "refs/heads/main", base)
+    git("update-ref", "refs/heads/dev", source)
+
+    def request(key):
+        if key == "git/ref/heads/main":
+            return dict(object=dict(sha=git("rev-parse", "refs/heads/main")))
+        if key == "pulls/12":
+            return dict(
+                number=12,
+                state="open",
+                merged=False,
+                merge_commit_sha=head,
+                base=pr["base"],
+                head=dict(ref="dev", sha=git("rev-parse", "refs/heads/dev")),
+            )
+        assert key == "commits/" + head
+        return dict(
+            sha=head, parents=[dict(sha=base), dict(sha=source)], commit=dict(tree=dict(sha=tree))
+        )
+
+    monkeypatch.setattr(vr, "request", request)
+    vr.verify_current(plan, {})
+    for branch, old in [("main", base), ("dev", source)]:
+        git("update-ref", "refs/heads/" + branch, commit("advance", old))
+        assert policy.plan("pull_request", event, "refs/pull/12/merge", head)["head"] == head
+        with pytest.raises(ValueError):
+            vr.verify_current(plan, {})
+        git("update-ref", "refs/heads/" + branch, old)
+        vr.verify_current(plan, {})
 
 
 def test_pr_merge_inputs(monkeypatch):
     base, source, merge = "a" * 40, "b" * 40, "c" * 40
     monkeypatch.setattr(policy, "git", lambda op, *_: f"{base} {source}" if op == "show" else merge)
     monkeypatch.setattr(policy, "changed", lambda *_: ["src/module.py"])
-    pr = dict(base=dict(ref="main", sha=base), head=dict(sha=source))
+    pr = dict(base=dict(ref="main", sha=base), head=dict(sha=source, ref="dev"))
     event = dict(number=12, pull_request=pr)
     ref = "refs/pull/12/merge"
     for snapshot in (None, "e" * 40, merge):
         pr["merge_commit_sha"] = snapshot
         assert policy.plan("pull_request", event, ref, merge)["level"] == "main"
+    pr["head"]["ref"] = "feature/sync"
+    with pytest.raises(ValueError):
+        policy.plan("pull_request", event, ref, merge)
+    pr["base"]["ref"] = "dev"
+    assert policy.plan("pull_request", event, ref, merge)["level"] == "dev"
+    pr["base"]["ref"] = "main"
+    pr["head"]["ref"] = "dev"
     for bad_ref, sha in (("refs/pull/13/merge", merge), (ref, source)):
         with pytest.raises(ValueError):
             policy.plan("pull_request", event, bad_ref, sha)
@@ -189,17 +295,22 @@ def test_windows_bash(tmp_path, monkeypatch, layout):
 def test_triggers_and_gate():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     events = wf[True]
-    assert events["pull_request"]["branches"] == ["main"]
-    assert events["push"]["branches"] == ["dev", "main"]
-    assert set(events) == {"pull_request", "push", "merge_group"}
+    assert events["pull_request"]["branches"] == ["dev", "main"]
+    assert set(events["pull_request"]["types"]) == {"opened", "reopened", "synchronize"}
+    assert set(events) == {"pull_request", "merge_group"}
     gate = wf["jobs"]["result"]
     assert "quality" in gate["name"] and gate["if"] == "always()"
     assert wf["permissions"] == {"contents": "read"}
-    assert wf["jobs"]["checks"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert wf["jobs"]["checks"]["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+    }
     bash = policy.bash_path()
     assert bash
     env = dict(
         os.environ,
+        TARGET_BRANCH="main",
         WINDOWS="aa",
         LINUX="aa",
         PLAN="success",
@@ -249,3 +360,80 @@ def test_full_discovery_only():
 def test_incomplete_diff(monkeypatch):
     monkeypatch.setattr(policy.subprocess, "check_output", lambda *a, **kw: b"README.md")
     assert policy.changed("a" * 40) == []
+
+
+@pytest.mark.parametrize("fault", ["missing", "zero", "failed", "ok"])
+def test_each_category_required(tmp_path, monkeypatch, fault):
+    import json
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    step = next(s for s in wf["jobs"]["checks"]["steps"] if s.get("id") == "report")
+    code = step["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    monkeypatch.chdir(tmp_path)
+    for k, v in dict(
+        LEVEL="dev", SCOPE="docs", GITHUB_OUTPUT=str(tmp_path / "report"), GITHUB_SHA="sha"
+    ).items():
+        monkeypatch.setenv(k, v)
+    reports = tmp_path / ".cache/validation"
+    reports.mkdir(parents=True)
+    groups = dict(unit={"tests": 7, "exit": 0})
+    if fault != "missing":
+        groups["component"] = {"tests": 0 if fault == "zero" else 1, "exit": int(fault == "failed")}
+    data = dict(
+        categories=groups, steps=[{"exit": 0}], tests=7, sha="sha", level="dev", scope="docs"
+    )
+    (reports / "dev.json").write_text(json.dumps(data))
+    assert bool(subprocess.run([sys.executable, "-c", code]).returncode) == (fault != "ok")
+
+
+@pytest.mark.parametrize("fault", ["ok", "shadow", "version", "system", "lock", "entry"])
+def test_clean_install(monkeypatch, tmp_path, fault):
+    uv = tmp_path / "uv"
+    monkeypatch.setattr(
+        policy.shutil, "which", lambda _: str(tmp_path if fault == "shadow" else uv)
+    )
+    monkeypatch.setattr(policy, "git", lambda *_: "lock")
+    calls = []
+
+    def run(*cmd):
+        calls.append(cmd)
+        if "--version" in cmd:
+            return "uv 0.12.9" if fault == "version" else "uv 0.12.23"
+        if "-c" in cmd:
+            return str(tmp_path if fault == "system" else tmp_path / "managed/cpython")
+        if "sync" in cmd:
+            assert "--locked" in cmd and "--managed-python" in cmd
+            if fault == "lock":
+                raise ValueError("lock")
+        if "--project-root" in cmd and fault == "entry":
+            raise ValueError("entry")
+
+    if fault == "ok":
+        policy.check_toolchain(tmp_path, uv, run)
+        assert "--project-root" in calls[-1]
+    else:
+        with pytest.raises(ValueError):
+            policy.check_toolchain(tmp_path, uv, run)
+
+
+def test_plan_inputs(tmp_path, monkeypatch):
+    import json
+    import runpy
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    v = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
+    a, b, c, d, e = [x * 40 for x in "abcde"]
+    p = dict(level="main", event="merge_group", base=a, head=e)
+    monkeypatch.setattr(
+        policy, "git", lambda op, *args: f"{e} {c} {d}\n{c} {a} {b}" if op == "rev-list" else d
+    )
+    plan = policy.candidate_plan(p, {})
+    assert plan["sources"] == [b, d]
+    raw = v["canonical"](plan)
+    assert raw == v["canonical"](dict(reversed(list(plan.items()))))
+    for key in plan:
+        assert v["digest"](raw) != v["digest"](v["canonical"]({**plan, key: "different"}))
+    assert json.loads(raw)["inputs"]["tree"] == d
+    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "checks ${{ matrix.os }} ${{ needs.plan.outputs.digest }}" in text
+    assert "name: quality" in text

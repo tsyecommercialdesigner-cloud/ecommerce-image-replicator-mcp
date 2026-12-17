@@ -6,6 +6,12 @@ import ssl
 from types import SimpleNamespace
 
 HINTS = {
+    "DATA_MISSING": "原数据缺失。保持停服，核对清单并单独确认数据恢复范围。",
+    "PENDING": "本次未开始，上次可能已切换。保持停服，按上次记录只读诊断，状态不明请联系维护者。",
+    "NOT_EMPTY": "首装目录非空，请使用升级入口或另选空目录。",
+    "OLD_RECORD": "请使用生成原记录的固定版本维护工具，保留原恢复路径。",
+    "RECOVERY_MISSING": "恢复材料或原运行时不完整，请保持停服并联系维护者核对本次备份。",
+    "UV_INVALID": "需 uv ≥ 0.12.7，检查锁与 sync 参数或用 -UvPath 指定专用工具。",
     **{
         f"SCHEMA_{tool}_{field}": f"请核对 {tool}.{field}，应为可选、可空的字符串。"
         for tool in ("execute_run", "get_run")

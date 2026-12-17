@@ -5,6 +5,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +36,15 @@ def git(*args):
 
 
 DOCS = {"README.md", "MANUAL.md"}
+SHELLS = {"powershell", "bash", "zsh"}
+
+
+def code_blocks(text: str) -> list[tuple[str, str, int]]:
+    """Return language, body and opening line for the supported Markdown fences."""
+    return [
+        (m[1].strip(), m[2], 1 + text.count("\n", 0, m.start()))
+        for m in re.finditer(r"(?ms)^ {0,3}```([^\n]*)\n(.*?)^ {0,3}```[ \t]*$", text)
+    ]
 
 
 def changed(base, head="HEAD"):
@@ -52,34 +63,69 @@ def changed(base, head="HEAD"):
         return []
 
 
+def docs_only(paths):
+    if not paths or not set(paths) <= DOCS:
+        return False
+    try:
+        for name in ("scripts/check_manual.py", "scripts/check_secrets.py", "tests/test_manual.py"):
+            if not (ROOT / name).is_file() or not (ROOT / name).stat().st_size:
+                return False
+        for path in paths:
+            doc = ROOT / path
+            if doc.is_symlink() or not doc.is_file():
+                return False
+            text = doc.read_text("utf8")
+            blocks = code_blocks(text)
+            languages = {lang for lang, _, _ in blocks}
+            if path == "MANUAL.md" and not all(
+                lang in languages for lang in ("powershell", "bash", "zsh", "json", "toml", "yaml")
+            ):
+                return False
+            if path == "README.md" and (
+                "powershell" not in languages or "scripts/check.py" not in text
+            ):
+                return False
+            if (
+                not text.strip()
+                or text.startswith("---")
+                or len(blocks) * 2 != len(re.findall(r"(?m)^ {0,3}(?:```|~~~)", text))
+                or not languages <= SHELLS | {"json", "toml", "yaml", "text"}
+            ):
+                return False
+        return True
+    except (OSError, UnicodeError):
+        return False
+
+
 def plan(event, payload, ref, head):
     if not re.fullmatch("[0-9a-f]{40}", head) or head != git("rev-parse", "HEAD"):
         raise ValueError("Wrong checkout")
-    if event == "push" and ref in {"refs/heads/dev", "refs/heads/main"}:
-        target = ref.split("/")[-1]
-        base = payload.get("before") or ""
-        expected = payload["after"]
-    elif event == "pull_request" and payload["pull_request"]["base"]["ref"] == "main":
-        target = "main"
+    if event == "pull_request":
         pr = payload["pull_request"]
+        target = pr["base"]["ref"]
         base = pr["base"]["sha"]
-        # The opened webhook can precede creation of the synthetic merge commit.
-        # Verify the actual merge ref and both inputs, independent of that snapshot.
+        if target == "main" and pr["head"]["ref"] != "dev":
+            raise ValueError("Only dev can enter main")
         if ref != f"refs/pull/{payload['number']}/merge" or git(
             "show", "-s", "--format=%P", "HEAD"
         ).split() != [base, pr["head"]["sha"]]:
             raise ValueError("Wrong PR merge inputs")
-        expected = head
-    elif event == "merge_group" and payload["merge_group"]["base_ref"] == "refs/heads/main":
-        target = "main"
-        base = payload["merge_group"].get("base_sha") or ""
-        expected = payload["merge_group"]["head_sha"]
+    elif event == "merge_group":
+        group = payload["merge_group"]
+        target = group["base_ref"].removeprefix("refs/heads/")
+        base = group["base_sha"]
+        if (
+            group["base_ref"] != "refs/heads/" + target
+            or head != group["head_sha"]
+            or ref != group["head_ref"]
+        ):
+            raise ValueError("Wrong merge group")
     else:
         raise ValueError("Unsupported event")
-    if head != expected:
-        raise ValueError("Wrong checkout")
+    if target not in ("dev", "main") or not re.fullmatch("[a-f0-9]{40}", base) or base == "0" * 40:
+        raise ValueError("Unknown candidate")
     paths = changed(base, head)
-    docs = bool(paths and set(paths) <= DOCS and (ROOT / "scripts/check_manual.py").is_file())
+    docs = docs_only(paths)
     return dict(
         level=target,
         base=base,
@@ -92,10 +138,94 @@ def plan(event, payload, ref, head):
     )
 
 
+def check_toolchain(home, uv, run_cmd):
+    if Path(shutil.which("uv") or "").resolve() != uv.resolve() or run_cmd(uv, "--version").split()[
+        :2
+    ] != ["uv", "0.12.23"]:
+        raise ValueError("Unexpected uv source or version")
+    run_cmd(uv, "python", "install", "3.12.14", "--no-bin")
+    run_cmd(uv, "sync", "--locked", "--managed-python", "--python", "3.12.14", "--no-dev")
+    exe = home / "env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    base = Path(
+        run_cmd(
+            exe,
+            "-I",
+            "-c",
+            "import sys; assert sys.implementation.name=='cpython' "
+            "and sys.version_info[:3]==(3,12,14); print(sys.base_prefix)",
+        )
+    )
+    if not base.resolve().is_relative_to((home / "managed").resolve()):
+        raise ValueError("Unmanaged base interpreter")
+    print(
+        "setup-uv",
+        uv.name,
+        "0.12.23",
+        sys.platform,
+        "managed",
+        base.name,
+        git("rev-parse", "HEAD:uv.lock"),
+    )
+    run_cmd(uv, "pip", "check", "--python", exe)
+    print(run_cmd(exe, "-I", ROOT / "scripts/smoke.py", "--project-root", ROOT))
+
+
+def isolated_install():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        env = dict(
+            os.environ,
+            UV_PYTHON_INSTALL_DIR=str(home / "managed"),
+            UV_CACHE_DIR=str(home / "cache"),
+            UV_PROJECT_ENVIRONMENT=str(home / "env"),
+        )
+        env.pop("VIRTUAL_ENV", None)
+
+        def invoke(*args):
+            return subprocess.check_output(args, cwd=ROOT, env=env, timeout=300, text=True).strip()
+
+        check_toolchain(home, Path(env["SETUP_UV"]), invoke)
+
+
+def candidate_plan(p, payload):
+    import verify_release as vr
+
+    # Use merge parents as queue member identities. Do not infer PRs from branch names.
+    parents = git(
+        "rev-list", "--first-parent", "--parents", p["base"] + ".." + p["head"]
+    ).splitlines()
+    source = []
+    previous = p["base"]
+    for row in reversed(parents):
+        parts = row.split()
+        if len(parts) != 3 or parts[1] != previous:
+            raise ValueError("Unconfirmed merge inputs")
+        previous = parts[0]
+        source.append(parts[2])
+    if (
+        not source
+        or previous != p["head"]
+        or (p["event"] == "pull_request" and source != [p["pr_head"]])
+    ):
+        raise ValueError("Missing merge inputs")
+    return dict(
+        branch=p["level"],
+        base=p["base"],
+        sources=source,
+        head=p["head"],
+        pr=payload.get("number"),
+        event=p["event"],
+        inputs=vr.build_inputs(git("rev-parse", "HEAD^{tree}")),
+    )
+
+
 def main():
+    import verify_release as vr
+
+    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf8"))
     p = plan(
         os.environ["GITHUB_EVENT_NAME"],
-        json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf8")),
+        payload,
         os.environ["GITHUB_REF"],
         os.environ["GITHUB_SHA"],
     )
@@ -106,12 +236,21 @@ def main():
         + "/actions/runs/"
         + os.getenv("GITHUB_RUN_ID", "")
     )
+    data = vr.canonical(candidate_plan(p, payload))
+    p["digest"] = vr.digest(data)
+    if sys.argv[1:] == ["--confirm"]:
+        if (p["level"], p["scope"], p["digest"]) != tuple(
+            os.environ[k] for k in ("LEVEL", "SCOPE", "CANDIDATE_DIGEST")
+        ):
+            raise ValueError("Candidate plan mismatch")
+        return
+    Path("candidate.json").write_bytes(data)
     print(json.dumps(p))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
-        for k in ("level", "scope", "head", "reason"):
+        for k in ("level", "scope", "head", "reason", "digest"):
             print(k + "=" + p[k], file=out)
         print("base=" + (p["base"] if re.fullmatch("[0-9a-f]{40}", p["base"]) else ""), file=out)
 
 
 if __name__ == "__main__":
-    main()
+    isolated_install() if sys.argv[1:] == ["--toolchain"] else main()

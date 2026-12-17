@@ -8,6 +8,25 @@
 显式声明的 Python 版本优先；未显式声明时默认使用 **3.12.14**。实施前核对用户约定、项目元数据、`.python-version`、CI 与部署约束；范围声明不能误当成完全未声明。范围内尚未选定具体解释器时可选兼容的 3.12.14，否则按声明选择并记录。冲突先解决，不静默覆盖或升级现有环境。
 新项目将选定解释器版本写入 `.python-version`，在 `pyproject.toml` 记录真实支持范围，并使 CI、开发与成员安装一致；精确运行时版本与兼容版本范围分别表达。Pyright 的 `pythonVersion` 使用语言版本 `3.12`，不是补丁号 `3.12.14`。已有项目保留有依据的工具链和版本，记录差异、验证方式及适用范围。
 
+## 用户环境的 uv 预检
+
+遵循[工具链分层版本管理](../engineering-practices/guide.md#工具链分层版本管理)。项目 Python 按选定补丁版本运行，`uv.lock` 精确锁定项目依赖。CI/CD 使用固定版本的 uv。安装器和维护工具须检测将要实际调用的 uv，记录路径与版本，预检和执行使用同一可执行文件。
+
+以下为预检逻辑示例。两个版本值须用可靠的版本解析器转换为可比较对象，禁止按字符串排序。`MINIMUM_SUPPORTED_UV` 取自该项目已验证的兼容矩阵。检测函数由项目实现，使用当前操作实际需要的锁文件和参数。
+
+```python
+if uv_version < MINIMUM_SUPPORTED_UV:
+    raise MaintenanceError("UV_VERSION_TOO_OLD")
+if not supports_lock_format(uv_path, lock_file):
+    raise MaintenanceError("UV_LOCK_FORMAT_UNSUPPORTED")
+if not supports_commands(uv_path, required_commands):
+    raise MaintenanceError("UV_COMMAND_UNSUPPORTED")
+```
+
+- 先处理工具缺失、版本解析失败或有依据的版本排除项。无法判断时说明未验证原因，不误报为版本过低。
+- 核对目标 `uv.lock` 的格式与修订及实际选项。例如安装用 `uv sync --locked --no-dev`，有额外依赖时检查 `--extra`，启动用 `uv --directory … run --no-sync`。按实际路径取舍。帮助文本只能辅助检查参数，锁格式和组合行为要用隔离副本实测，禁止在用户目录试写或重新生成锁文件。
+- 不兼容时可提供独立的专用 uv，核实来源、固定版本和完整性后重做预检。若 Host 启动也依赖该副本，使用本项目长期可用的绝对路径，不指向待清理的维护缓存。检查其他 MCP Server 的工具解析路径和版本未改变。
+
 ## 命名、格式与函数
 
 - 以 PEP 8 为基础，项目内部一致性优先；模块、函数、变量用 snake_case，类用 PascalCase，常量用大写下划线。

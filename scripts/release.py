@@ -14,7 +14,7 @@ def git(*args):
 
 
 def preflight(tag, sha, main):
-    vr.identity(tag, sha)
+    vr.require(vr.evidence_format(tag, sha) == 2)
     vr.require(
         os.environ["GITHUB_REPOSITORY"] == vr.REPO
         and os.environ["GITHUB_REF"] == "refs/heads/main"
@@ -28,7 +28,9 @@ def preflight(tag, sha, main):
         and "v" + project["version"] == tag
         and [p["version"] for p in lock["package"] if p["name"] == vr.PACKAGE] == [tag[1:]]
     )
-    vr.attestation(main, sha)
+    if not os.getenv("DRAFT_ID"):
+        vr.verify_candidate(main, sha)
+    # On resume the protected job verifies the original plan from the draft.
     existing = vr.request("git/ref/tags/" + tag, missing=True)
     if existing:
         vr.require(vr.request("commits/" + tag)["sha"] == sha)
@@ -58,9 +60,11 @@ def find_draft(tag):
 
 def publish(tag, sha, main, record, public):
     notes = f"Validated {tag} from {sha}. See release-evidence.json."
+    # Only a newly created release can be checked inside its own unfinished run.
+    publishing = None
     if record:
         info, files = vr.verify_assets(record, tag, sha, True)
-        vr.require(info["main"]["run_id"] == int(main))
+        vr.require(info["candidate"]["run_id"] == int(main))
         vr.require(
             files
             == vr.frozen(
@@ -69,9 +73,17 @@ def publish(tag, sha, main, record, public):
         )
     else:
         env = os.environ
+        publishing = (int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"]))
         files = vr.frozen(tag, env["ARTIFACT"], env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"])
         info = vr.evidence(
-            tag, sha, files, main, env["GITHUB_RUN_ID"], env["GITHUB_SHA"], env["ARTIFACT"]
+            tag,
+            sha,
+            files,
+            vr.verify_candidate(main, sha),
+            env["GITHUB_RUN_ID"],
+            env["GITHUB_SHA"],
+            env["ARTIFACT"],
+            publishing=publishing,
         )
         vr.require(info["release"]["attempt"] == int(env["GITHUB_RUN_ATTEMPT"]))
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,10 +96,13 @@ def publish(tag, sha, main, record, public):
         record = find_draft(tag)
         vr.require(record)
     vr.require(record["body"] == notes and record["name"] == tag)
-    vr.require(vr.verify_assets(record, tag, sha, True) == (info, files))
+    vr.require(vr.verify_assets(record, tag, sha, True, publishing=publishing) == (info, files))
     if public:
         gh("edit", tag, "--draft=false")
-        vr.require(vr.verify_assets(vr.request("releases/tags/" + tag), tag, sha) == (info, files))
+        vr.require(
+            vr.verify_assets(vr.request("releases/tags/" + tag), tag, sha, publishing=publishing)
+            == (info, files)
+        )
     print(
         "Public release verified" if public else "Draft verified",
         tag,
@@ -99,7 +114,7 @@ def publish(tag, sha, main, record, public):
 
 def main():
     e = os.environ
-    args = (e["TAG"], e["TARGET"], e["MAIN_RUN"])
+    args = (e["TAG"], e["TARGET"], e["CANDIDATE_RUN"])
     preflight(*args)
     draft_id = e.get("DRAFT_ID", "")
     vr.require(not draft_id or int(draft_id) > 0)

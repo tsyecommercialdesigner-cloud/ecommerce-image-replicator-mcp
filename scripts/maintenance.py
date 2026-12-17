@@ -1,7 +1,9 @@
 """Offline-capable Windows maintenance. Only use from a verified, separate checkout."""
 
 import base64
+import csv
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -11,7 +13,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
+import urllib.error
 import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -37,9 +41,12 @@ def require(ok: object, message: str) -> None:
         raise Stop(message)
 
 
-def invoke(*args, cwd=None, allowed=(0,), timeout=300) -> str:
+def invoke(*args, cwd=None, allowed=(0,), timeout=300, env=None) -> str:
+    if args[0] == "uv":
+        args = (os.environ.get("REPLICATOR_UV", "uv"), *args[1:])
     result = subprocess.run(
         list(map(str, args)),
+        env=env,
         cwd=cwd,
         capture_output=True,
         timeout=timeout,
@@ -55,7 +62,7 @@ def invoke(*args, cwd=None, allowed=(0,), timeout=300) -> str:
 
 
 def git(path: Path, *args: str) -> str:
-    return invoke("git", "-C", path, *args)
+    return invoke("git", "-c", "core.longpaths=true", "-C", path, *args)
 
 
 def safe(path: Path) -> Path:
@@ -134,7 +141,6 @@ def clean(project: Path) -> None:
             and old.replace(b"\r\n", b"\n") == new.replace(b"\r\n", b"\n"),
             "请先保存真实改动",
         )
-        print("仅发现文本行尾差异，仍需通过 Git 安全切换检查")
 
 
 # The CLI must validate the tool checkout before executing any companion module.
@@ -164,6 +170,9 @@ if __name__ == "__main__":
             "scripts/verify_upgrade.py",
             "scripts/maintenance-entry.ps1",
             "scripts/upgrade.ps1",
+            "scripts/install.ps1",
+            "scripts/diagnose.ps1",
+            "scripts/uninstall.ps1",
             "scripts/rollback.ps1",
             "pyproject.toml",
             "uv.lock",
@@ -187,8 +196,15 @@ if __name__ == "__main__":
 PROBE = runpy.run_path(str(ROOT / "scripts/runtime_probe.py"))
 RELEASE = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
 SECRETS = runpy.run_path(str(ROOT / "scripts/check_secrets.py"))
-KNOWN = RELEASE["HISTORY"]
-SUPPORTED = set(KNOWN) | {"0.1.10"}
+# Upgrade origins do not grant exemptions from release verification.
+KNOWN = {**RELEASE["HISTORY"], "0.1.10": "54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538"}
+SUPPORTED = set(KNOWN) | {
+    tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
+}
+
+
+def require_source(version, sha):
+    require(KNOWN.get(version) == sha, "请核对原版本及正式提交")
 
 
 def project_version(project: Path, sha: str) -> str:
@@ -222,15 +238,54 @@ def verify_tag(project: Path, tag: str, sha: str, fetch=False) -> None:
 
 
 @contextmanager
-def exclusive(project: Path):
+def exclusive(project: Path, record=None, *, status=None):
+    """One Windows byte lock per installation, including a missing project."""
     import msvcrt
+    from contextlib import ExitStack
 
-    with safe(project / ".git" / "replicator-maintenance.lock").open("a+b") as stream:
+    directory = project.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(os.path.normcase(str(project)).encode()).hexdigest()
+    with ExitStack() as stack:
+
+        def acquire(path):
+            h = stack.enter_context(safe(path).open("a+b"))
+            h.seek(0)
+            try:
+                msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise Stop("另一个维护任务正在执行") from exc
+            return h
+
+        handle = acquire(directory / (key + ".lock"))
+        if (project / ".git").is_dir():
+            acquire(project / ".git" / "replicator-maintenance.lock")
+        handle.seek(0)
+        pending = handle.read().decode()
+        if pending and Path(pending) != record:
+            if status is not None:
+                status.update(stage="本次维护未开始", previous=pending_info(project, Path(pending)))
+            raise Stop("PENDING")
+
+        def point(to):
+            handle.seek(0)
+            handle.truncate()
+            if to:
+                handle.write(str(to).encode())
+            handle.flush()
+
         try:
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError as e:
-            raise Stop("另一个维护任务正在执行") from e
-        yield
+            yield point
+        finally:
+            if not handle.closed:
+                handle.seek(0)
+                if not handle.read():
+                    handle.close()
+                    # An empty lock has no recovery information.
+                    try:
+                        (directory / (key + ".lock")).unlink()
+                    except OSError:
+                        pass
 
 
 def idle(project: Path) -> None:
@@ -256,8 +311,22 @@ foreach($p in Get-CimInstance Win32_Process -Filter $filter){
         not busy,
         "请先停止关联 Host，PID " + " ".join(line for line in busy.split() if line.isdecimal()),
     )
-    # Exclusive access probes also catch external processes whose command line
-    # doesn't identify the installation.
+    venv = safe(project / ".venv")
+    if not venv.exists():
+        return
+    binaries = []
+    for root, dirs, files in venv.walk(on_error=raise_io):
+        for name in dirs + files:
+            p = root / name
+            require(not p.is_symlink() and not p.is_junction(), "环境含链接")
+        binaries.extend(
+            root / name for name in files if Path(name).suffix.lower() in {".pyd", ".dll", ".exe"}
+        )
+    check_access(binaries)
+
+
+def check_access(files: list[Path], *, deleting: bool = False) -> None:
+    """Probe existing Windows files without writing or deleting them."""
     import ctypes
     from ctypes import wintypes
 
@@ -274,19 +343,16 @@ foreach($p in Get-CimInstance Win32_Process -Filter $filter){
     ]
     create.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    venv = safe(project / ".venv")
-    if not venv.exists():
-        return  # recovery after relocation
-    for root, dirs, files in venv.walk(on_error=raise_io):
-        for name in dirs + files:
-            p = root / name
-            require(not p.is_symlink() and not p.is_junction(), "环境含链接")
-        for name in files:
-            p = root / name
-            if p.suffix.lower() in {".pyd", ".dll", ".exe"}:
-                handle = create(str(p), 0xC0000000, 0, None, 3, 0, None)
-                require(handle != wintypes.HANDLE(-1).value, "原生文件占用或不可写，请关闭关联进程")
-                kernel.CloseHandle(handle)
+    access, share = (0x10000, 7) if deleting else (0xC0000000, 0)  # DELETE or exclusive R/W
+    for p in files:
+        if deleting:
+            require(os.access(p, os.W_OK), "卸载路径含只读文件")
+        handle = create(str(p), access, share, None, 3, 0, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise Stop(
+                "卸载路径占用或不可删除" if deleting else "原生文件占用或不可写，请关闭关联进程"
+            )
+        kernel.CloseHandle(handle)
 
 
 def raise_io(exc: OSError) -> None:
@@ -490,14 +556,12 @@ def validate_backup(folder: Path, manifest: dict) -> None:
         require(payload(inventory(dest, False)) == payload(entries), "备份内容不一致")
 
 
-def backup_data(parent: Path, roots: list[Path]) -> tuple[Path, dict]:
+def backup_data(parent: Path, roots: list[Path], folder=None) -> tuple[Path, dict]:
     before = snapshot(roots)
     size = sum(item[0][0] for entries in before.values() for item in entries.values() if item[0])
     parent.mkdir(parents=True, exist_ok=True)
     require(shutil.disk_usage(parent).free > size, "备份空间不足")
-    folder = parent / ("replicator-" + uuid.uuid4().hex)
-    folder.mkdir()
-    protect(folder)
+    folder = folder or new_folder(parent)
     for i, src in enumerate(roots):
         dest = folder / f"data-{i}"
         if src.is_file():
@@ -523,12 +587,14 @@ def backup_data(parent: Path, roots: list[Path]) -> tuple[Path, dict]:
     return folder, before
 
 
-def verify_environment(project: Path, sha: str, expected: str) -> None:
+def verify_environment(project: Path, sha: str, expected: str, checks=None) -> None:
     """Check dependencies before starting an isolated stdio discovery."""
     require(
         git(project, "rev-parse", "HEAD") == sha and project_version(project, sha) == expected,
         "目标提交或版本不一致",
     )
+    if checks is not None:
+        checks["dependencies"] = "异常"
     python = safe(project / ".venv" / "Scripts" / "python.exe")
     require(python.is_file(), "缺少目标解释器")
     invoke("uv", "sync", "--locked", "--no-dev", "--check", cwd=project)
@@ -547,6 +613,8 @@ def verify_environment(project: Path, sha: str, expected: str) -> None:
     except Stop as exc:
         raise Stop("安装版本与发布目标不一致") from exc
     require(actual == expected, "安装版本与发布目标不一致")
+    if checks is not None:
+        checks.update(dependencies="通过", protocol="异常")
     with tempfile.TemporaryDirectory() as temp:
         report = probe_result(
             python,
@@ -572,6 +640,9 @@ def verify_environment(project: Path, sha: str, expected: str) -> None:
             ),
             "PROBE_INVALID",
         )
+
+    if checks is not None:
+        checks.update(protocol="通过", proxy=proxy_mode() + " 客户端初始化通过")
 
 
 def atomic(p: Path, data: dict) -> None:
@@ -760,6 +831,20 @@ def qualify(tag, sha):
     try:
         RELEASE["official"](tag, sha)
     except Exception as exc:
+        if isinstance(exc, urllib.error.HTTPError) and (
+            exc.code == 429
+            or (
+                exc.code == 403
+                and (
+                    (exc.headers or {}).get("X-RateLimit-Remaining") == "0"
+                    or "Retry-After" in (exc.headers or {})
+                )
+            )
+        ):
+            raise Stop(
+                "请核对正式发布，GitHub 读取限流。等待额度恢复后重试，"
+                "或使用已有只读授权，无须登录 GitHub CLI"
+            ) from exc
         raise Stop("请核对正式发布、标签、验证作业、附件、网络和 GitHub 读取权限") from exc
 
 
@@ -788,52 +873,601 @@ def probe_result(python, cwd, script, *args):
     return report
 
 
-def execute(options: dict, progress: dict) -> None:
-    """Maintain one validated installation, preserving the original environment."""
-    require(os.name == "nt" and sys.version_info[:2] == (3, 12), "需要 Windows 和 Python 3.12")
-    mode = options.get("proxy_mode", "environment")
-    require(mode in {"environment", "direct"}, "PROXY_INVALID")
-    os.environ["REPLICATOR_PROBE_MODE"] = mode
-    invoke("uv", "--version")
-    if not Path(options["project"]).is_dir():
-        raise Stop("PROJECT_NOT_FOUND")
-    project = directory(options["project"])
-    require(separate(ROOT, project), "请从独立工具副本运行")
-    project_version(ROOT, git(ROOT, "rev-parse", "HEAD"))
-    origin(project)
-    safe(project / ".git")
-    with exclusive(project):
-        maintain(project, options, progress)
+def check_uv(options, status):
+    uv = safe(Path(options["uv"]))
+    require(uv.is_file(), "UV_INVALID")
+    os.environ["REPLICATOR_UV"] = str(uv)
+    version = invoke("uv", "--version").split()[1]
+    status["uv_version"] = version
+    require(
+        re.fullmatch(r"\d+\.\d+\.\d+", version)
+        and tuple(map(int, version.split("."))) >= (0, 12, 7),
+        "UV_INVALID",
+    )
+    help_text = invoke("uv", "sync", "--help")
+    required = {"--locked", "--no-dev", "--check", "--offline", "--python"}
+    if options.get("action") == "upgrade":
+        required.add("--dry-run")
+    missing = sorted(flag for flag in required if flag not in help_text)
+    if missing:
+        status["missing_flags"] = missing
+    require(not missing, "UV_INVALID")
 
 
-def load_record(project: Path, record: Path, head: str) -> dict:
-    """Accept only this installation's upgrade, with its saved environment still present."""
+def target_release(tag, sha):
+    qualify(tag, sha)
+    require(project_version(ROOT, sha) == tag[1:], "工具缺少目标版本")
+    verify_tag(ROOT, tag, sha)
+
+
+def finish(status, action, **values):
+    status.update(values)
+    status.update(status="passed", stage="完成", marker=action.upper() + "_OK")
+    print(json.dumps(status, ensure_ascii=False))
+
+
+@contextmanager
+def installation_trial(status):
+    trial = tempfile.TemporaryDirectory(prefix="eir-install-")
     try:
-        data = json.loads(record.read_text("utf8"))
+        yield trial.name
+    finally:
+        # Windows may briefly hold the cloned directory after git exits.
+        for attempt in range(5):
+            try:
+                trial.cleanup()
+                break
+            except OSError as exc:
+                code = getattr(exc, "winerror", None)
+                if code == 32 and attempt < 4:
+                    time.sleep(0.1 * (attempt + 1))
+                    continue
+                reason = "解除占用" if code == 32 else "核对权限及路径"
+                status["cleanup_warning"] = (
+                    f"试装清理失败 ({type(exc).__name__} {code or exc.errno})，"
+                    f"请{reason}后仅清理临时目录 {trial.name}"
+                )
+                break
+
+
+def install(project, opt, status):
+    tag, sha = opt["tag"], opt["commit"]
+    status["stage"] = "核对首装目标"
+
+    def empty():
         require(
-            record.name == "record.json"
-            and re.fullmatch(r"replicator-[0-9a-f]{32}", record.parent.name)
+            not project.exists() or (project.is_dir() and not any(project.iterdir())), "NOT_EMPTY"
+        )
+
+    empty()
+    target_release(tag, sha)
+    check_lock(ROOT, sha)
+    project.parent.mkdir(parents=True, exist_ok=True)
+    with installation_trial(status) as tmp:
+        trial = Path(tmp) / "candidate"
+        git(ROOT, "clone", "--no-local", "--no-checkout", ROOT, trial)
+        git(trial, "switch", "--detach", sha)
+        status.update(stage="准备首装依赖")
+        trial_env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(Path(tmp) / "environment"))
+        sync_env(trial, sys.executable, env=trial_env)
+        with exclusive(project, status=status):
+            empty()
+            require(
+                shutil.disk_usage(project.parent).free
+                > sum(p.stat().st_size for p in Path(tmp).rglob("*") if p.is_file()),
+                "安装空间不足",
+            )
+            status.update(stage="首次安装", switched="partial")
+            git(ROOT, "clone", "--no-local", "--no-checkout", trial, project)
+            git(project, "remote", "set-url", "origin", "https://github.com/" + REPO)
+            git(project, "switch", "--detach", sha)
+            exact(project, sha)
+            sync_env(project, sys.executable, env=dict(os.environ, UV_OFFLINE="1"))
+            verify_environment(project, sha, tag[1:])
+            exact(project, sha)
+            require(
+                not (project / ".env").exists() and not (project / ".replicator").exists(),
+                "请检查新安装数据",
+            )
+    finish(
+        status,
+        "install",
+        version=tag,
+        current=sha,
+        switched=True,
+        restart=True,
+        next="按手册连接 Host，配置独立密钥后只读核对工具。",
+    )
+
+
+def diagnose(project, opt, status):
+    checks = dict(
+        source="未验证",
+        dependencies="未验证",
+        protocol="未验证",
+        credentials="未验证",
+        proxy=proxy_mode(),
+        workspaces="未验证",
+    )
+    status.update(checks=checks, stage="诊断安装", restart=None)
+    require(project.is_dir(), "PROJECT_NOT_FOUND")
+    checks["source"] = "异常"
+    origin(project)
+    head = git(project, "rev-parse", "HEAD")
+    version = project_version(project, head)
+    expected = KNOWN.get(version) or git(ROOT, "rev-parse", f"refs/tags/v{version}^{{commit}}")
+    require(head == expected, "安装版本与发布目标不一致")
+    changes(project)
+    status.update(current=head, version=version)
+    checks["source"] = "通过"
+    dirs = [directory(w) for w in opt["workspaces"]]
+    states = [directory(s) / ".replicator" for s in opt["states"]]
+    if dirs or states:
+        checks["workspaces"] = "通过" if all(p.is_dir() for p in dirs + states) else "异常"
+    checks["configuration"] = (
+        "安装根 .env，缺失字段按进程及用户环境读取"
+        if (project / ".env").is_file()
+        else "进程及用户环境"
+    )
+    os.environ["UV_OFFLINE"] = "1"
+    verify_environment(project, head, version, checks)
+    python = project / ".venv/Scripts/python.exe"
+    try:
+        invoke(
+            python,
+            "-I",
+            "-B",
+            "-c",
+            "from pathlib import Path; import sys; "
+            "from image_replicator.config import read_keys; read_keys(Path(sys.argv[1]))",
+            project,
+            cwd=ROOT,
+        )
+        checks["credentials"] = "已配置，未验证远端认证"
+    except Stop:
+        checks["credentials"] = "未配置或无效"
+    require(checks["workspaces"] != "异常", "状态目录缺失")
+    finish(status, "diagnose", next="按检查结果核对本机配置，未请求供应商。")
+
+
+def environment_files(env: Path) -> tuple[list[Path], list[Path]]:
+    """List uv bootstrap and installed files. Stop before removal on unknown content."""
+    site = env / "Lib/site-packages"
+    owned = {env / name for name in ("pyvenv.cfg", ".gitignore", "CACHEDIR.TAG", ".lock")}
+    owned.update(site / name for name in ("_virtualenv.py", "_virtualenv.pth"))
+    owned.update(
+        env / "Scripts" / name
+        for name in (
+            "activate",
+            "activate_this.py",
+            "activate.bat",
+            "activate.csh",
+            "activate.fish",
+            "activate.nu",
+            "activate.ps1",
+            "activate.xsh",
+            "deactivate.bat",
+            "pydoc.bat",
+            "python.exe",
+            "pythonw.exe",
+        )
+    )
+    for record in site.glob("*.dist-info/RECORD"):
+        with record.open(encoding="utf8", newline="") as stream:
+            owned.update(Path(os.path.abspath(site / row[0])) for row in csv.reader(stream) if row)
+    files, directories = [], []
+    for root, _, names in env.walk(top_down=False, on_error=raise_io):
+        directories.append(root)
+        for name in names:
+            path = root / name
+            source = path
+            if path.suffix == ".pyc" and path.parent.name == "__pycache__":
+                try:
+                    source = Path(importlib.util.source_from_cache(str(path)))
+                except ValueError:
+                    pass  # Only explicitly listed files are accepted below.
+            require(path in owned or source in owned, "环境归属不明，请先迁出自建文件")
+            files.append(path)
+    return files, directories
+
+
+def uninstall(project, opt, status):
+    status.update(stage="核对卸载归属", removed=0)
+    idle(project)
+    sha = git(project, "rev-parse", "HEAD")
+    version = project_version(project, sha)
+    expected = KNOWN.get(version) or git(ROOT, "rev-parse", f"refs/tags/v{version}^{{commit}}")
+    require(sha == expected, "安装来源不符")
+    changes(project)
+    files = [
+        safe(project / name) for name in paths(project, "ls-tree", "-r", "--name-only", "-z", sha)
+    ]
+    env = safe(project / ".venv")
+    roots = [directory(p) for p in opt["workspaces"] + opt["states"]]
+    roots.extend(p for name in (".env", ".replicator") if (p := safe(project / name)).exists())
+    for p in files:
+        require(
+            p.is_file()
+            and not private(p.relative_to(project).as_posix(), b"")
+            and all(separate(p, r) for r in roots),
+            "卸载路径冲突",
+        )
+    if env.exists():
+        owned = {
+            "Lib",
+            "Scripts",
+            "pyvenv.cfg",
+            ".gitignore",
+            "CACHEDIR.TAG",
+            ".lock",
+            "Include",
+            "share",
+        }
+        require(all(p.name in owned for p in env.iterdir()), "环境归属不明")
+        require(
+            all(separate(env, r) for r in roots) and (env / "pyvenv.cfg").is_file(), "环境归属不明"
+        )
+        invoke(
+            env / "Scripts/python.exe",
+            "-I",
+            "-B",
+            ROOT / "scripts/verify_upgrade.py",
+            project,
+            sha,
+            project_version(project, sha),
+        )
+    before = snapshot(roots)
+    idle(project)
+    directories = []
+    if env.exists():
+        dependencies, directories = environment_files(env)
+        files.extend(dependencies)
+    check_access(files, deleting=True)
+    status.update(stage="卸载")
+    for p in files:
+        p.unlink()
+        status["removed"] += 1
+    for folder in directories:
+        folder.rmdir()
+    idle(project)
+    require(
+        not env.exists() and not any(p.exists() for p in files) and snapshot(roots) == before,
+        "卸载复核失败",
+    )
+    status["processes"] = "无关联运行进程"
+    try:
+        startup = invoke(
+            "pwsh",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r"""
+$ErrorActionPreference='Stop'
+$count=0
+foreach ($folder in 'Startup','CommonStartup') {
+    $path=[Environment]::GetFolderPath($folder)
+    if ($path -and (Test-Path -LiteralPath $path)) {
+        foreach ($file in Get-ChildItem -LiteralPath $path -File -Filter '*.lnk') {
+            $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($file.FullName)
+            $cmd=$shortcut.TargetPath+' '+$shortcut.Arguments
+            if ($cmd -match [regex]::Escape($env:REPLICATOR_CHECK_ROOT)) { $count++ }
+        }
+    }
+}
+$count
+""",
+            timeout=15,
+        )
+        status["startup"] = "启动文件夹中引用该安装的快捷方式数 " + str(int(startup))
+    except (Stop, ValueError, OSError, subprocess.TimeoutExpired):
+        status["startup"] = "未验证启动文件夹，请手动核对"
+    finish(
+        status,
+        "uninstall",
+        restart=False,
+        next="保留配置、数据、Git 历史和恢复资料。请另行核对 Host 注册及自启动项。",
+    )
+
+
+def record_info(project, record):
+    try:
+        require(record.is_absolute(), "RECORD_INVALID")
+        data = json.loads(safe(record).read_text("utf8"))
+        require(
+            isinstance(data, dict)
+            and record.name == "record.json"
+            and re.fullmatch("replicator-[a-f0-9]{32}", record.parent.name)
             and data["project"] == str(project)
             and data["backup"] == str(record.parent)
-            and data["source"] in KNOWN.values()
-            and data["format"] == 2
-            and data["tool"] == git(ROOT, "rev-parse", "HEAD")
             and data["backup_id"] == record.parent.name
-            and (
-                data["target"] == head or (head == data["source"] and data["stage"] == "switching")
-            )
-            and data["stage"] in {"switching", "installing", "validating", "complete"}
+            and data["source"] in KNOWN.values(),
+            "RECORD_INVALID",
+        )
+        require(data["format"] != 2, "OLD_RECORD")
+        require(
+            data["format"] == 3
+            and data["tool"] == git(ROOT, "rev-parse", "HEAD")
+            and data["data_format"] == "unchanged"
+            and re.fullmatch("[0-9a-f]{40}", data["target"])
+            and re.fullmatch("[a-z_]+", data["stage"])
             and isinstance(data["workspaces"], list)
             and isinstance(data["states"], list)
             and data["saved_env"] == str(project / ".git" / record.parent.name / "environment"),
             "RECORD_INVALID",
         )
-        require(safe(Path(data["saved_env"]) / "Scripts/python.exe").is_file(), "OLD_ENV_MISSING")
-        validate_backup(record.parent, data["files"])
-        read_copy(record.parent, data["source_copy"])
         return data
-    except (KeyError, OSError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, OSError) as exc:
         raise Stop("RECORD_INVALID") from exc
+
+
+def load_record(project: Path, record: Path, head: str | None):
+    data = record_info(project, record)
+    require(
+        data.get("verified")
+        and data["stage"] in {"switching", "installing", "validating", "complete"}
+        and (
+            head is None
+            or head == data["target"]
+            or (head == data["source"] and data["stage"] == "switching")
+        ),
+        "RECORD_INVALID",
+    )
+    validate_backup(record.parent, data["files"])
+    read_copy(record.parent, data["source_copy"])
+    return data
+
+
+def check_lock(project, sha):
+    lock = tomllib.loads(git(project, "show", sha + ":uv.lock"))
+    require(lock.get("version") == 1 and isinstance(lock.get("revision", 0), int), "UV_INVALID")
+
+
+def describe_record(project, record, status):
+    data = record_info(project, record)
+    status.update(
+        source=data["source"],
+        last_stage=data["stage"],
+        last_completed=data.get("last_completed"),
+        backup_id=data["backup_id"],
+        backup_verified=data.get("verified", False),
+        failure_stage=data.get("failure_stage"),
+    )
+    return data
+
+
+def pending_info(project: Path, record: Path) -> dict:
+    """Report the previous operation without treating it as this invocation's record."""
+    result = dict(backup_id="未知", last_completed="未知", failure_stage="未知", current="未知")
+    if (project / ".git").is_dir():
+        try:
+            head = git(project, "rev-parse", "HEAD")
+            if re.fullmatch("[0-9a-f]{40}", head):
+                result["current"] = head
+        except (Stop, OSError, subprocess.TimeoutExpired):
+            pass  # A broken checkout does not invalidate an external record.
+    try:
+        data = record_info(project, record)
+    except (Stop, OSError, subprocess.TimeoutExpired):
+        return result
+    result["backup_id"] = data["backup_id"]
+    step = data.get("last_completed")
+    if type(step) is int and 0 <= step <= 8:
+        result["last_completed"] = step
+    stage = data.get("failure_stage")
+    if isinstance(stage, str) and re.fullmatch(r"[一-鿿 MCP]{1,32}", stage):
+        result["failure_stage"] = stage
+    return result
+
+
+def new_folder(parent):
+    parent.mkdir(parents=True, exist_ok=True)
+    folder = parent / ("replicator-" + uuid.uuid4().hex)
+    folder.mkdir()
+    protect(folder)
+    return folder
+
+
+def sync_env(project, python, *, env=None):
+    invoke(
+        "uv", "sync", "--locked", "--no-dev", "--python", python, cwd=project, timeout=1200, env=env
+    )
+
+
+def refresh_editable(project: Path, python: Path, *, env=None) -> None:
+    """Build only the editable project, using the same flags for trial and rollback."""
+    invoke(
+        "uv",
+        "pip",
+        "install",
+        "--no-deps",
+        "--python",
+        python,
+        "--editable",
+        ".",
+        cwd=project,
+        env=env,
+    )
+
+
+def trial_recovery(folder: Path, data: dict, *, prepare: bool = False, reuse: bool = False) -> None:
+    """Try the original lock outside the installation, using only this backup offline."""
+    with tempfile.TemporaryDirectory(prefix="eir-") as tmp:
+        trial = Path(tmp) / "source"
+        git(ROOT, "clone", "--no-checkout", folder / data["bundle"], trial)
+        git(trial, "switch", "--detach", data["source"])
+        require(
+            hashlib.sha256(git(trial, "show", "HEAD:uv.lock").encode()).hexdigest()
+            == data["lock_sha256"],
+            "RECOVERY_MISSING",
+        )
+        env = dict(os.environ, UV_CACHE_DIR=str(folder / data["cache"]))
+        if prepare:
+            env["UV_PROJECT_ENVIRONMENT"] = str(Path(tmp) / "prepare")
+            sync_env(trial, data["python"], env=env)
+        offline = Path(tmp) / "offline"
+        env.update(UV_PROJECT_ENVIRONMENT=str(offline), UV_OFFLINE="1")
+        if reuse:
+            # Even a retained venv needs the editable build backend after checkout.
+            invoke("uv", "venv", "--python", data["python"], offline, cwd=trial, env=env)
+            refresh_editable(trial, offline / "Scripts/python.exe", env=env)
+            return
+        sync_env(trial, data["python"], env=env)
+        invoke("uv", "pip", "check", "--python", offline / "Scripts/python.exe", env=env)
+
+
+def prepare_upgrade(project, opt, status):
+    status.update(stage="确认对象", last_completed=0)
+    source = git(project, "rev-parse", "HEAD")
+    version = project_version(project, source)
+    require_source(version, source)
+    require(opt["tag"] != "v" + version, "请核对目标版本")
+    backup = safe(Path(opt["backup"]))
+    require(separate(backup, project) and separate(backup, ROOT), "备份位置不安全")
+    for value in opt["workspaces"] + opt["states"]:
+        require(separate(backup, directory(value)), "数据与备份重叠")
+    status.update(source=source, current=source, stage="准备材料", last_completed=1)
+    target_release(opt["tag"], opt["commit"])
+    check_lock(ROOT, opt["commit"])
+    check_lock(project, source)
+    tag = "v" + version
+    verify_tag(ROOT, tag, source, True)
+    verify_tag(project, opt["tag"], opt["commit"])
+    runtime = safe(project / ".venv/Scripts/python.exe")
+    require(runtime.is_file(), "原虚拟环境不完整")
+    py = safe(
+        Path(invoke(runtime, "-I", "-B", "-c", "import sys; print(sys._base_executable)")).resolve(
+            strict=True
+        )
+    )
+    require(separate(py, project) and py.is_file(), "RECOVERY_MISSING")
+    folder = new_folder(backup)
+    record = folder / "record.json"
+    status.update(record=str(record), backup_id=folder.name)
+    opt["folder"] = folder
+    data = dict(
+        format=3,
+        tool=git(ROOT, "rev-parse", "HEAD"),
+        backup_id=folder.name,
+        source=source,
+        target=opt["commit"],
+        backup=str(folder),
+        project=str(project),
+        saved_env=str(project / ".git" / folder.name / "environment"),
+        workspaces=opt["workspaces"],
+        states=opt["states"],
+        data_format="unchanged",
+        last_completed=1,
+        verified=False,
+        stage="preparing",
+        python=str(py),
+        python_version=invoke(py, "--version"),
+        uv=opt["uv"],
+        uv_version=status.get("uv_version"),
+        bundle="original.bundle",
+        cache="dependencies",
+    )
+    atomic(record, data)
+    size = sum(p.stat().st_size for p in runtime.parents[1].rglob("*") if p.is_file())
+    require(
+        min(shutil.disk_usage(project).free, shutil.disk_usage(folder).free) > size * 2,
+        "备份空间不足",
+    )
+    bundle = folder / data["bundle"]
+    git(ROOT, "bundle", "create", bundle, "refs/tags/" + tag)
+    git(ROOT, "bundle", "verify", bundle)
+    data["bundle_sha256"] = digest(bundle)
+    data["lock_sha256"] = hashlib.sha256(
+        git(ROOT, "show", source + ":uv.lock").encode()
+    ).hexdigest()
+    trial_recovery(folder, data, prepare=True)
+    invoke("uv", "sync", "--locked", "--no-dev", "--dry-run", "--python", sys.executable, cwd=ROOT)
+    data.update(stage="materials_ready", last_completed=2)
+    atomic(record, data)
+    status.update(last_completed=2)
+    opt["materials"] = data
+
+
+def recover_root(project, record, status):
+    status.update(stage="核对原升级记录")
+    missing = not project.exists() or not any(project.iterdir())
+    data = load_record(project, record, None if missing else git(project, "rev-parse", "HEAD"))
+    require(
+        data["bundle"] == "original.bundle" and data["cache"] == "dependencies", "RECORD_INVALID"
+    )
+    folder = record.parent
+    bundle = safe(folder / data["bundle"])
+    cache = safe(folder / data["cache"])
+    python = safe(Path(data["python"]))
+    require(
+        bundle.is_file()
+        and digest(bundle) == data["bundle_sha256"]
+        and cache.is_dir()
+        and python.is_file()
+        and invoke(python, "--version") == data["python_version"],
+        "RECOVERY_MISSING",
+    )
+    for raw, entries in data["files"].items():
+        root = safe(Path(raw))
+        require(root.exists() and all((root / rel).exists() for rel in entries), "DATA_MISSING")
+    reuse = not missing and safe(Path(data["saved_env"]) / "Scripts/python.exe").is_file()
+    status.update(stage="离线预检原环境")
+    try:
+        trial_recovery(folder, data, reuse=reuse)
+    except (Stop, OSError, subprocess.TimeoutExpired) as exc:
+        raise Stop("RECOVERY_MISSING") from exc
+    os.environ.update(UV_OFFLINE="1", UV_CACHE_DIR=str(cache))
+    if missing:
+        idle(project)
+        git(ROOT, "clone", "--no-checkout", bundle, project)
+        git(project, "remote", "set-url", "origin", "https://github.com/" + REPO)
+        git(project, "switch", "--detach", data["source"])
+        exact(project, data["source"])
+        status["rebuilt"] = True
+    require(
+        hashlib.sha256(git(project, "show", data["source"] + ":uv.lock").encode()).hexdigest()
+        == data["lock_sha256"],
+        "RECOVERY_MISSING",
+    )
+
+
+def execute(options: dict, progress: dict):
+    require(
+        os.name == "nt" and sys.version_info[:3] == (3, 12, 14), "需要 Windows 和 Python 3.12.14"
+    )
+    mode = options.get("proxy_mode", "environment")
+    require(mode in {"environment", "direct"}, "PROXY_INVALID")
+    os.environ.update(REPLICATOR_PROBE_MODE=mode, GIT_OPTIONAL_LOCKS="0")
+    action = options["action"]
+    project = safe(Path(options["project"]))
+    require(separate(ROOT, project), "请从独立工具副本运行")
+    record = Path(options["record"]) if options.get("record") else None
+    if record:
+        describe_record(project, record, progress)
+    if action not in {"install", "diagnose"} and not project.is_dir() and not record:
+        raise Stop("PROJECT_NOT_FOUND")
+    progress.update(python=sys.version.split()[0])
+    if action == "install":
+        progress["project"] = str(project)
+    check_uv(options, progress)
+    project_version(ROOT, git(ROOT, "rev-parse", "HEAD"))
+    if action == "diagnose":
+        return diagnose(project, options, progress)
+    if action == "install":
+        return install(project, options, progress)
+    if project.exists() and any(project.iterdir()):
+        origin(project)
+        safe(project / ".git")
+    if action == "uninstall":
+        with exclusive(project, status=progress):
+            return uninstall(project, options, progress)
+    require(action in {"upgrade", "rollback"}, "入口无效")
+    with exclusive(project, record, status=progress) as point:
+        if action == "upgrade":
+            prepare_upgrade(project, options, progress)
+        options["point"] = point
+        if action == "rollback":
+            recover_root(project, record, progress)
+        maintain(project, options, progress)
 
 
 def maintain(project: Path, opt: dict, status: dict) -> None:
@@ -855,7 +1489,7 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
     if rollback:
         status["stage"] = "核对原升级记录"
         record = safe(Path(opt["record"]))
-        data = load_record(project, record, head)
+        data = load_record(project, record, None if status.get("rebuilt") else head)
         original = read_copy(record.parent, data["source_copy"])
         backup = record.parent.parent
         work = list(dict.fromkeys(data["workspaces"] + work))
@@ -865,15 +1499,14 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
         saved = Path(data["saved_env"])
     else:
         sha, tag = opt["commit"], opt["tag"]
-        require(head == KNOWN.get(version) and tag != "v" + version, "请核对源版本及目标 SHA")
-        qualify(tag, sha)
-        require(project_version(ROOT, sha) == tag[1:], "工具缺少目标版本")
-        verify_tag(ROOT, tag, sha)
+        require_source(version, head)
+        require(tag != "v" + version, "请核对源版本及目标 SHA")
+        require(head == status.get("source") and head == opt["materials"]["source"], "现场已变化")
         require((env / "Scripts/python.exe").is_file(), "原虚拟环境不完整")
         backup = safe(Path(opt["backup"]))
     verify_tag(project, tag, sha)
     require(separate(backup, project) and separate(backup, ROOT), "备份位置不安全")
-    status["stage"] = "核对工作区和状态目录"
+    status.update(stage="确认数据", last_completed=3)
     roots = sources(project, backup, work, states, not work if rollback else opt["empty"])
     check_switch(
         project,
@@ -885,13 +1518,14 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
     size = sum(p.stat().st_size for p in env.rglob("*") if p.is_file())
     require(shutil.disk_usage(project).free > size, "请为新环境预留空间")
     status["stage"] = "复制并核对备份"
-    folder, manifest = backup_data(backup, roots)
+    status.update(last_completed=4)
+    folder, manifest = backup_data(backup, roots, opt.get("folder"))
     status.update(backup_verified=False, backup=str(folder))
     if not rollback:
         record = folder / "record.json"
         saved = project / ".git" / folder.name / "environment"
         data = dict(
-            format=2,
+            format=3,
             tool=tool,
             backup_id=folder.name,
             branch=git(project, "rev-parse", "--abbrev-ref", "HEAD"),
@@ -906,11 +1540,18 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
             states=states,
             files=manifest,
         )
+        data.update(opt["materials"], verified=True, last_completed=5)
     else:
         data["rollback_backup"] = str(folder)
         data["rollback_files"] = manifest
 
     def save(stage: str) -> None:
+        if stage == "installing":
+            data["last_completed"] = 6
+        if stage == "validating":
+            data.update(last_completed=7, migration="同版数据格式，无需迁移")
+        if stage in {"rolled_back", "complete"}:
+            data.update(last_completed=8, failure_stage=None)
         data["stage"] = stage
         atomic(record, data)
 
@@ -939,7 +1580,8 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
             "记录未成功保存",
         )
         require(read_copy(folder, data["source_copy"]) == local_changes, "源码备份不完整")
-    status.update(backup_verified=True, backup_id=data["backup_id"])
+    status.update(backup_verified=True, backup_id=data["backup_id"], last_completed=5)
+    opt["point"](record)
     try:
         save("rolling_back" if rollback else "switching")
         status["switched"] = "unknown"
@@ -971,34 +1613,30 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
                 if env.exists():
                     status["switched"] = False
                     save(previous_stage if rollback else "stopped")
+                    opt["point"](None)
             elif not current and retained.exists():
                 status["switched"] = "partial"
         raise
     status.update(switched=True, current=sha)
     if rollback:
         status["stage"] = "恢复原环境"
-        saved.rename(env)
+        if safe(saved / "Scripts/python.exe").is_file():
+            saved.rename(env)
+        else:
+            sync_env(project, data["python"])
         restore_copy(project, original)
         # A checkout changes the editable project's build timestamps. Refresh only
         # this distribution, then verify the restored dependencies against the lock.
         status["stage"] = "刷新原项目安装"
-        invoke(
-            "uv",
-            "pip",
-            "install",
-            "--no-deps",
-            "--python",
-            env / "Scripts/python.exe",
-            "--editable",
-            ".",
-            cwd=project,
-        )
+        refresh_editable(project, env / "Scripts/python.exe")
     else:
         status["stage"] = "按锁安装依赖"
         save("installing")
-        invoke("uv", "sync", "--locked", "--no-dev", "--python", "3.12", cwd=project, timeout=1200)
+        invoke(
+            "uv", "sync", "--locked", "--no-dev", "--python", "3.12.14", cwd=project, timeout=1200
+        )
         save("validating")
-    status["stage"] = "核对目标版本、依赖和 MCP"
+    status.update(stage="核对目标版本、依赖和 MCP", last_completed=7)
     verify_environment(project, sha, tag[1:])
     status["stage"] = "确认业务数据保留"
     require(snapshot(roots) == manifest, "数据或权限发生变化，请保留备份并核查")
@@ -1007,17 +1645,23 @@ def maintain(project: Path, opt: dict, status: dict) -> None:
         "最终源码不符",
     )
     save("rolled_back" if rollback else "complete")
+    opt["point"](None)
     print(
         json.dumps(
             dict(
                 status="passed",
+                rebuilt=status.get("rebuilt", False),
                 source=head,
                 source_version=version,
                 target=sha,
                 version=tag[1:],
                 backup_id=data["backup_id"],
                 current_data_backup=folder.name,
-                stage="10 完成",
+                stage="8 完成",
+                last_completed=8,
+                restart=True,
+                uv_version=status.get("uv_version"),
+                migration="同版数据格式，无需迁移",
                 record_location="BackupRoot/" + folder.name + "/record.json"
                 if not rollback
                 else "原升级记录",
@@ -1067,6 +1711,43 @@ def main() -> int:
             hint += "未切换，排除故障后重试。"
         if detail.startswith(("安全模式", "请核对正式", "含私有内容", "切换会覆盖", "存在特殊")):
             hint = detail + "。" + hint
+        if status.get("action") == "rollback" and not status["switched"]:
+            hint = PROBE["HINTS"][code] + " 请保持停服，使用本次备份核实现场，必要时联系维护者。"
+            if code == "RECOVERY_MISSING":
+                hint = "保持停服，核对原解释器并补齐本次备份的恢复材料后，用同一记录显式回滚。"
+        if status.get("action") == "install":
+            hint = PROBE["HINTS"][code] + " 仅清理本次部分安装，核对目录后重试。"
+        if status.get("action") == "install" and detail.startswith("请核对正式"):
+            hint = detail + "。未写入目标。"
+        if status.get("action") == "install" and code == "NOT_EMPTY":
+            hint = PROBE["HINTS"][code]
+        if status.get("stage") == "准备首装依赖":
+            hint = "未写入目标，请检查依赖来源、网络和缓存，备齐依赖后按原命令首装。"
+        if status.get("action") == "diagnose":
+            hint = PROBE["HINTS"][code] + " 未执行修复，请按现有记录核对实例及恢复材料。"
+        if status.get("action") == "uninstall":
+            hint = (
+                detail + "。"
+                if detail.startswith(("请先停止关联 Host", "环境归属", "卸载路径"))
+                else ""
+            ) + "请核对文件归属和占用，保留用户数据与恢复材料。"
+        if code == "PENDING":
+            hint = PROBE["HINTS"][code]
+        status.update(restart=False)
+        if status.get("record"):
+            record = Path(status["record"])
+            if record.is_file():
+                try:
+                    data = json.loads(record.read_text("utf8"))
+                    data.update(
+                        failure_stage=status["stage"],
+                        last_completed=status.get("last_completed", 0),
+                    )
+                    atomic(record, data)
+                except (OSError, ValueError):
+                    status.update(record_write="失败")
+        if status.get("backup_id"):
+            status["record_location"] = "BackupRoot/" + status["backup_id"] + "/record.json"
         status.pop("record", None)
         status.pop("backup", None)
         stream = sys.stdout if sys.argv[2:] == ["--entry"] else sys.stderr
