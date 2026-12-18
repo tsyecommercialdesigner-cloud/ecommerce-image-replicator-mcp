@@ -1,6 +1,6 @@
 # TypeScript 代码风格指南
 
-规范性要求见 [spec.md](spec.md)。仅在项目包含 TypeScript 源码或脚本时适用；纯指令 Skill 和其他语言项目无需引入 TypeScript 工具链。
+规范性要求见 [spec.md](spec.md)。Node.js 与包管理要求同时适用于使用该工具链的 JavaScript 项目。TypeScript 编码与类型检查规则仅用于 TypeScript，纯指令技能和其他语言项目无需引入相关工具。
 
 ## 命名与文件
 
@@ -31,10 +31,37 @@
 
 使用项目锁定的格式、lint、类型检查和测试入口；如未配置则明确缺口，不声称 AI 或规则文件保证了命名、注释和返回格式。生成代码与人工代码接受相同检查。
 
+## Node.js 工具链安装验收
+
+遵守[四级门禁](../engineering-practices/guide.md#四级-ci-与发布门禁)。第二层只准备测试必需环境，第三层按[项目 CI 验收流程](../engineering-practices/guide.md#工具链安装与兼容性验收)实测安装与依赖复现，第四层用发行包完成端到端和全量回归测试。以下为 Windows 默认组合，其他平台按项目指定的安装方式验证，不要求 NVM for Windows。
+
+1. 在隔离的 Windows 运行器安装 NVM for Windows `2.0.1`，核对路径和 `nvm --version`。依次执行 `nvm install 24.24.0` 和 `nvm use 24.24.0`。新开进程核对 `node`、`npm` 的解析路径及 `process.execPath`、`process.version`、`process.arch`，确认指向刚安装的 Node.js。
+2. 核验并记录该发行版配套的 `npm --version` 和 `npm prefix -g`，确认前缀属于本次隔离环境。使用 pnpm 的项目通过该 npm 执行 `npm install --global pnpm@11.25.0`。核实入口指向该前缀下的普通版 pnpm，在空目录和项目目录均复查 Node.js、npm 的实际路径和版本及 `pnpm --version`。排除预装副本、Corepack 转发或 pnpm 自行下载其他运行时的影响。
+3. 隔离 `NODE_PATH`、祖先目录的 `node_modules` 和既有全局依赖。用提交的 `pnpm-lock.yaml` 执行 `pnpm install --frozen-lockfile`。已有 npm 项目按约定改用 `npm ci`，不额外安装 pnpm 或转换锁文件。
+4. 仅执行当前层的测试及必要构建。含 TypeScript 时用锁定的编译器构建，独立的严格类型检查纳入发布前验收。用目标 Node.js 启动交付入口，按实际依赖验证模块解析、动态加载和原生模块 ABI。
+
+## 企业版 Node.js
+
+遵循[企业标准运行环境](../engineering-practices/guide.md#企业标准运行环境)。发布端用精确锁定的工具链编译，优先交付已构建的 JavaScript 入口及必要运行资源。企业由 IT 使用 [NVM for Windows 2.0.1](https://github.com/nvm-windows/nvm/releases/tag/v2.0.1) 管理 [Node.js 24.24.0](https://nodejs.org/en/blog/release/v24.24.0)，通过配套 npm 安装普通版 pnpm `11.25.0`。项目核对自身兼容范围与企业批准记录，不据此改写已有 `engines.node`。替代部署方式由 IT 审批和验证。
+
+按[长期安全更新策略](../engineering-practices/guide.md#长期安全更新策略)对照 [Node.js 安全公告](https://nodejs.org/en/blog/vulnerability)评估修复。逐项核对适用的 Windows 架构、锁定安装、原生扩展和 Host 入口，ABI 相同仍须实测。涉及 TLS 或 HTTP/2 时复测实际调用，包括适用的代理、证书验证和错误处理。本地 stdio 服务或脚本若调用外部 API，也要覆盖出站请求。
+
+在实际执行账号下核对入口、`process.execPath`、`process.version`、架构、模块格式及原生扩展 ABI。切换或回退 Node.js 后核对 `nvm default`、`npm prefix --global` 和 pnpm 实际路径，确认全局包仍在目标账号和选定版本下可用。核实 `packageManager`、运行时声明及目录中的选版文件是否会触发下载或切换。使用已核验的稳定入口，从不同工作目录验证启动和恢复。依赖齐备时直接运行 JavaScript，不要求启动时执行 pnpm 或安装编译器。
+
+npm 用于安装普通版 pnpm，不因此引入 `package-lock.json`。既有 npm 项目保留原锁。不得借用独立版 pnpm、Corepack 或目录选版机制切换 Node.js。
+
+确需准备依赖时，由安装流程使用获准的包管理器和包源，检查版本、锁格式、安装参数和生命周期脚本，在项目专属目录按锁安装。不得通过 Corepack、`npx` 或安装脚本绕过策略下载工具。能力不足时停止并联系 IT。启动和回退均验证实际模块来源，不修改全局安装或依赖其他项目的 `node_modules`。
+
 ## pnpm 与严格类型检查
 
-新项目默认 pnpm；在 package.json 的 packageManager 中填写真实确定版本并提交 pnpm-lock.yaml。CI 与本地使用相同版本，通过 `pnpm install --frozen-lockfile` 安装，锁不一致即失败。源码构建阶段必须安装开发依赖，必要时显式 `--prod=false`；仅无构建的运行安装可用 `--prod`。生命周期构建权限按实际版本和依赖审查，不全局绕过限制。
+默认使用 Node.js `24.24.0`。Windows 上通过 NVM for Windows `2.0.1` 安装并选择该版本，核实 node 与 npm 的实际路径后，在受控环境执行 `npm install --global pnpm@11.25.0`。使用普通版 pnpm，在 `package.json` 中声明 `"packageManager": "pnpm@11.25.0"` 并提交 `pnpm-lock.yaml`。已有项目保留经验证的版本声明，迁移时同步更新锁和验收证据。CI 与本地开发、构建、发布使用相同的精确版本，通过 `pnpm install --frozen-lockfile` 安装，锁不一致即失败。源码构建阶段必须安装开发依赖，必要时显式 `--prod=false`；仅无构建的运行安装可用 `--prod`。生命周期构建权限按实际版本和依赖审查，不全局绕过限制。
 已有 npm 项目可继续 `npm ci` 和 package-lock.json；记录依据、版本和验证，不同时维护同一项目的多个竞争锁文件。包管理器解决依赖复现，类型严格性由编译器与检查配置落实。
+
+按[分层版本策略](../engineering-practices/guide.md#工具链分层版本管理)记录 Node.js、包管理器和 TypeScript 编译器的精确构建版本。使用项目 `packageManager` 声明的工具或受控的项目专用副本完成固定版本构建。
+
+各渠道的独立维护工具与按需提供的自包含应用均按[私有运行环境管理](../engineering-practices/guide.md#私有运行环境管理)分别构建。随包提供私有运行时、编译产物、运行依赖和静态资源，验证模块格式、动态加载及目标平台的原生模块 ABI。排查指向构建机或 pnpm 存储目录的外部链接，隔离 `NODE_PATH`，不得依赖上级目录的 `node_modules` 或在成员端通过安装脚本补下载组件。
+
+仅非自包含渠道按实际需要检查外部工具。使用外部 Node.js 运行已构建入口时核验兼容范围、模块格式及适用的原生模块 ABI。需要安装依赖时还须核验包管理器、锁文件格式和实际安装参数，不强制替换全局版本。
 
 在实际 tsconfig 中合并如下要求，继承配置不得将 strict 子检查悄悄关闭；例外须具体说明与验证：
 
@@ -46,6 +73,6 @@
 }
 ```
 
-将 TypeScript 作为锁定开发依赖，实际 package.json 配置 typecheck 脚本，常见单项目入口为 `tsc --noEmit`；project references 等布局采用经验证的等效命令。CI执行 `pnpm run typecheck` 并检查退出码，仅转译或打包成功不能代替类型检查。外部JSON和工具参数仍需运行时校验；不以 any、无依据断言或忽略注释绕过错误。
+将 TypeScript 作为锁定开发依赖，实际 package.json 配置 typecheck 脚本，常见单项目入口为 `tsc --noEmit`；project references 等布局采用经验证的等效命令。在本地和发布前 CI 执行 `pnpm run typecheck` 并检查退出码，仅转译或打包成功不能代替类型检查。外部JSON和工具参数仍需运行时校验；不以 any、无依据断言或忽略注释绕过错误。
 
 参考：[pnpm 安装](https://pnpm.io/cli/install)、[TypeScript strict](https://www.typescriptlang.org/tsconfig/strict.html)。
