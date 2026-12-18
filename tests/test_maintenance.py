@@ -845,11 +845,11 @@ def test_private_package(tmp_path, wheel, name):
             candidate.check_archive(path, "0.1.10")
 
 
-@pytest.mark.parametrize("version", ["0.1.7", "0.1.8", "0.1.9", "0.1.10"])
+@pytest.mark.parametrize("version", ["0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11"])
 def test_source_matrix(version, monkeypatch):
     sha = m.KNOWN[version]
     m.require_source(version, sha)
-    assert ("0.1.10" not in m.RELEASE["HISTORY"]) and len(sha) == 40
+    assert {"0.1.10", "0.1.11"}.isdisjoint(m.RELEASE["HISTORY"]) and len(sha) == 40
     with pytest.raises(m.Stop):
         m.require_source(version, "f" * 40)
 

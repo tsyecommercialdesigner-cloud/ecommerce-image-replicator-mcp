@@ -2,6 +2,7 @@
 
 import io
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import release as rel  # noqa: E402
 import verify_release as v  # noqa: E402
 
 pytestmark = pytest.mark.component
-TAG = "v0.1.11"
+TAG = "v" + tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
 SHA = "a" * 40
 DEF = "d" * 40
 
@@ -388,7 +389,7 @@ def test_contract():
     assert jobs["publish"]["environment"] == "release"
     assert "(inputs.create_draft || inputs.publish)" in jobs["publish"]["if"]
     assert "needs.verify.result == 'success'" in jobs["publish"]["if"]
-    assert "'v0.1.7','v0.1.8','v0.1.9','v0.1.10'" in validate
+    assert "'v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11'" in validate
     assert "--candidate $env:TARGET" in validate
     assert "uv build" not in str(read("release")["jobs"]["publish"])
     assert set(read("release")[True]) == {"workflow_dispatch"}
