@@ -12,11 +12,11 @@
 
 ## 安装与使用
 
-[使用手册](MANUAL.md)适用于 Windows 正式版 [v0.1.11](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.11)。成员无需登录 GitHub 或安装 GitHub CLI。受管安装和升级的联网要求见[下载](MANUAL.md#下载)。
+[使用手册](MANUAL.md)适用于 Windows 正式版 [v0.1.12](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.12)。成员无需登录 GitHub 或安装 GitHub CLI。受管安装和升级的联网要求见[下载](MANUAL.md#下载)。
 
 [安装](MANUAL.md#安装) · [配置](MANUAL.md#配置) · [升级](MANUAL.md#升级) · [维护与恢复](MANUAL.md#维护) · [首次使用](MANUAL.md#使用)
 
-[发行与验收记录](docs/releases/v0.1.11.md)包含正式提交、附件摘要和验证范围。历史版本见[发行记录目录](docs/releases)。
+[发行与验收记录](docs/releases/v0.1.12.md)包含正式提交、附件摘要和验证范围。历史版本见[发行记录目录](docs/releases)。
 
 ## 任务级工作区
 
