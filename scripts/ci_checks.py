@@ -150,6 +150,9 @@ def main():
                 "docs",
                 "openspec",
                 ".github",
+                ".template.json",
+                "PROJECT_SETUP.md",
+                "TEMPLATE_SYNC.md",
             ],
             cwd=ROOT,
         )

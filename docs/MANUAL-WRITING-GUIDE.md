@@ -1,4 +1,6 @@
-# MCP Server 手册与交付编写规范
+# 历史手册规范（已停用）
+
+> 当前维护以[六项任务主规范](../openspec/specs/manual-writing/spec.md)、[快速操作指南](../openspec/specs/manual-writing/guide.md)和 [AGENTS.md](../AGENTS.md) 为准。下文仅供查阅历史版本。
 
 ## 1. 定位与适用范围
 

@@ -33,5 +33,6 @@ if __name__ == "__main__":
     if targets(json.load(sys.stdin)):
         print(
             "请先完整阅读 openspec/specs/manual-writing/spec.md 和 "
-            "openspec/specs/manual-writing/guide.md，保留十节，核对发行事实，写后运行手册校验。"
+            "openspec/specs/manual-writing/guide.md，按下载、安装、配置、升级、维护、使用"
+            "核对适用步骤和正式版入口，写后运行手册校验。"
         )

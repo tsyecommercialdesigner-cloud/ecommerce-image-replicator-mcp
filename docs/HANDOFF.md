@@ -1,6 +1,6 @@
 # v0.1.10 候选交接
 
-分层入口及切换见 [CI/CD](CI-CD.md)。Windows 演练用 `uv run --no-sync python tests/upgrade_roundtrip.py --candidate HEAD --baseline v0.1.9`，另测 v0.1.7、v0.1.8。候选仅在隔离工具克隆替代发行查询。正式升级见[手册](../MANUAL.md#5-启动排障与更新)。
+分层入口及切换见 [CI/CD](CI-CD.md)。Windows 演练用 `uv run --no-sync python tests/upgrade_roundtrip.py --candidate HEAD --baseline v0.1.9`，另测 v0.1.7、v0.1.8。候选仅在隔离工具克隆替代发行查询。正式升级见[手册](../MANUAL.md#升级)。
 
 1. 普通账号、工具副本和独占锁。
 2. 关闭 Host，确认无占用。

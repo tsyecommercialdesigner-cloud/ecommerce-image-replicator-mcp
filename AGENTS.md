@@ -7,6 +7,7 @@
 
 ## OpenSpec Workflow
 
+- 存量项目按 [模板同步指南](TEMPLATE_SYNC.md) 在新变更、同步请求或发布准备时只读核对来源。首次迁移另看 [项目接入](PROJECT_SETUP.md)。保留项目专属配置，部分同步不推进 `.template.json`，不得将模板当前提交倒填为建项版本。
 - 使用 OpenSpec 2.0 Skills；先定位当前 change，目标不明确先澄清。
 - 通过 `openspec status` 和 `openspec instructions` 获取状态、指引与真实输出路径；使用 store 等配置时以其返回路径为准。
 - 读取 `openspec/config.yaml` 与当前阶段已存在且适用的 proposal、specs、design、tasks；未创建或跳过的产物按指引处理。
@@ -17,7 +18,7 @@
 
 - main/dev 日常不强求 SHA 一致；main 独有实际变更经同步 PR 回流，正式发布后可依授权及快进条件按需对齐，细则见 Git 协作规范。
 
-- 首次发布前须按手册主规范逐项核对 MANUAL.md 并解决适用项差距；发布候选预先更新目标版本及安装、升级命令，发布后按真实结果回填。
+- 首次发布前逐项核对适用步骤。后续候选先在验收记录中核对目标版本和操作，保留现行正式版入口。公开后核对真实标签、完整提交、附件和验证作业，再回填版本、入口与操作限制。发行证据留在发布记录中。
 
 - 修改遵守当前规范与设计边界；新增架构决策说明备选、理由和影响。任务须有交付物及可执行完成判断，测试与必要文档随任务交付。
 - 分支和标签推送不触发 CI/CD。普通 PR、同步 PR 及合并队列按目标分支检查当前候选。dev 在 Windows 跑单元和组件，main 在 Windows、Linux 跑契约和集成。两分支均要求 GitHub Actions 的 `quality`，两类均须实跑。合入后只读核对候选关系与输入。保持单人维护和 Agent 评审，不要求外部批准，不绕过门禁。全量验收和 CD 仅走授权发布入口。未经授权不提交、推送、合并或发布。
@@ -32,7 +33,8 @@
 
 ## 手册维护
 
-- 写根 MANUAL.md 前先完整阅读 [主规范](openspec/specs/manual-writing/spec.md) 和 [指南](openspec/specs/manual-writing/guide.md)。写后用 `uv run --no-sync python scripts/check_manual.py --level main` 校验并逐项核对十节、三种调用和发行事实，修改后重跑。
+- 每次写根 MANUAL.md 前完整阅读 [主规范](openspec/specs/manual-writing/spec.md) 和 [指南](openspec/specs/manual-writing/guide.md)。按下载、安装、配置、升级、维护、使用组织适用内容，相邻步骤可合并。先写成员动作、成功标志和停止条件，维护者操作就近标明。README 链接到手册。
+- 本地 stdio 仅列 Codex CLI 的 TOML、Claude Code 的 JSON 和 DeepSeek Harness 的 YAML 各一份，其他命令用 PowerShell。保留已有配置，不写密钥。写后运行 `uv run --no-sync python scripts/check_manual.py --level main`，分别按成员和维护者视角复核固定入口、配置合并、付费边界和原版恢复，修改后重验。示例只解析，不执行。记录实际检查及未验证项。
 - 经授权且支持写前事件时可在项目级将事件 JSON 经 stdin 传给 `python scripts/guard_manual_write.py`。Claude Code 的 Write/Edit、Codex 的补丁及 DSH 插件写入须分别核对版本和授权。Claude-3p、Cherry Studio、终端重定向和外部编辑器不假设可拦截。提醒不能证明已读，未接入时照上条人工执行，不修改全局设置。
 
 ## Commands

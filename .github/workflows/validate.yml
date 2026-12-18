@@ -23,7 +23,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -40,8 +40,9 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y zsh
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=
-      - run: uv run --no-sync python scripts/check.py --level release
-      - run: uv run --no-sync pip-audit
+      - name: Run preflight and full regression
+        shell: pwsh
+        run: ./scripts/ci/release.ps1 -Stage full
       - if: runner.os == 'Windows'
         run: |
           foreach ($version in 'v0.1.7','v0.1.8','v0.1.9','v0.1.10') {
@@ -49,7 +50,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: full-${{ matrix.os }}-${{ github.run_attempt }}
           path: .cache/validation/
@@ -62,7 +63,7 @@ jobs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       digest: ${{ steps.manifest.outputs.digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -74,11 +75,13 @@ jobs:
           version: '0.12.23'
           python-version: '3.12.14'
           enable-cache: false
-      - run: uv build
+      - name: Build once
+        shell: pwsh
+        run: ./scripts/ci/release.ps1 -Stage build
       - id: manifest
         run: python scripts/verify_candidate_install.py dist --manifest
       - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: packages-${{ github.run_attempt }}
           path: |
@@ -92,7 +95,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -112,13 +115,15 @@ jobs:
           ARTIFACT: ${{ needs.build.outputs.artifact }}
           DIGEST: ${{ needs.build.outputs.digest }}
         run: uv run --no-sync python scripts/verify_candidate_install.py dist --download
-      - run: uv run --no-sync python scripts/verify_candidate_install.py dist
+      - name: Test both frozen packages end to end
+        shell: pwsh
+        run: ./scripts/ci/release.ps1 -Stage install
   summary:
     needs: [full, build, install]
     name: verify ${{ inputs.target_sha }} ${{ needs.build.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
           fetch-depth: 0

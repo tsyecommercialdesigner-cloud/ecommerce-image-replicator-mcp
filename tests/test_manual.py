@@ -49,10 +49,10 @@ def test_bad_examples(monkeypatch, bad):
     before, after = {
         "json": ('"mcpServers":', '"mcpServers":invalid'),
         "dir": ("--directory", "--bad-dir"),
-        "cli": ("codex mcp get", "codex mcp break"),
+        "cli": ("config.toml", "config.ini"),
         "profile": ("transport: stdio", "transport: http"),
-        "link": ("docs/hosts/codex.toml", "missing-abc"),
-        "mode": (" -Overwrite\n", " -Unsafe\n"),
+        "link": ("docs/guidebook-of-ecommerce-image-replicator-mcp.md", "missing-abc"),
+        "mode": ("-Overwrite", "-Unsafe"),
         "version": ("git clone --branch v", "git clone --branch x"),
     }[bad]
     assert before in text
@@ -93,35 +93,28 @@ def test_topology(tmp_path):
 
     base = commit("base")
     git("switch", "-c", "dev")
-    draft = (
-        f"# Manual\n\n> 候选版 v1，待发布\n\n## v1 发行记录\n待确认\n## Usage\ninstall {c.PENDING}"
-    )
+    draft = "# Previous stable manual"
     commit("MANUAL.md", draft)
     git("switch", "main")
     git("merge", "--no-ff", "dev", "-m", "merge")
     sha = git("rev-parse", "HEAD")
     git("tag", "v1", sha)
     git("switch", "dev")
-    public = (
-        draft.replace("候选版 v1，待发布", "正式版 v1")
-        .replace("待确认", "已核对", 1)
-        .replace(c.PENDING, sha)
-    )
+    public = "# Current stable manual"
     backfill = commit("MANUAL.md", public)
     c.provenance("v1", sha, backfill, git)
     git("switch", "main")
     git("merge", "--no-ff", "dev", "-m", "backfill")
     c.provenance("v1", sha, git("rev-parse", "HEAD"), git)
     git("switch", "dev")
-    with pytest.raises(ValueError, match="回填"):
-        c.provenance("v1", sha, commit("MANUAL.md", public.replace("install", "delete")), git)
+    # Later changes do not invalidate the release. CI selects the regular layer for mixed edits.
+    c.provenance("v1", sha, commit("MANUAL.md", public + " updated"), git)
     git("tag", "other", base)
     with pytest.raises(ValueError):
         c.provenance("other", sha, backfill, git)
     with pytest.raises(ValueError):
         c.provenance("v1", sha, base, git)
-    with pytest.raises(ValueError):
-        c.provenance("v1", sha, commit("mixed"), git)
+    c.provenance("v1", sha, commit("mixed"), git)
     with pytest.raises(subprocess.CalledProcessError):
         c.provenance("missing", sha, backfill, git)
 
@@ -147,18 +140,56 @@ def test_maintenance_examples(monkeypatch):
         assert before in text
         with pytest.raises(ValueError, match="脚本、必填参数"):
             c.validate(text.replace(before, after), "main")
-    if c.PENDING in text:
-        target = "待确认。目标标签"
-        assert target in text
-        tag = text.split(target, 1)[1].split("、", 1)[0].strip()
-        marker = "均须在公开后核对。"
-        assert marker in text
-        with pytest.raises(ValueError, match="候选声明"):
-            c.validate(text.replace(marker, marker + f"{tag} 正式发布成功。", 1), "main")
-        for statement in ("已正式发布并验收通过。", "已发布成功。", "正式发布成功。"):
-            with pytest.raises(ValueError, match="候选声明"):
-                c.validate(text.replace(target, statement + target), "main")
-            c.validate(text.replace("## 历史版本", "## 历史版本 " + statement, 1), "main")
+
+
+@pytest.mark.contract
+def test_six_tasks(monkeypatch):
+    monkeypatch.setattr(c, "parse_shell", lambda *args: None)
+    text = (ROOT / "MANUAL.md").read_text("utf8")
+    # Headings may be combined. Update incoming links to the combined anchor too.
+    read = Path.read_text
+
+    def combined(path, *args, **kwargs):
+        content = read(path, *args, **kwargs)
+        if path.name == "README.md":
+            return content.replace("MANUAL.md#下载)", "MANUAL.md#下载与安装)").replace(
+                "MANUAL.md#安装)", "MANUAL.md#下载与安装)"
+            )
+        return content
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_text", combined)
+        c.validate(
+            text.replace("## 安装\n", "")
+            .replace("## 下载\n", "## 下载与安装\n")
+            .replace("(#下载)", "(#下载与安装)"),
+            "dev",
+        )
+    for bad in ("UPGRADE_OK", "INSTALL_OK", "get_run", "artifacts/", "ROLLBACK_OK", "收费", "匿名"):
+        with pytest.raises(ValueError):
+            c.validate(text.replace(bad, "missing"), "dev")
+    for extra in ("\nZHENZHEN_GEMINILLM_API_KEY=" + "dummy", "\n```json\n{}\n```"):
+        with pytest.raises(ValueError):
+            c.validate(text + extra, "dev")
+
+
+@pytest.mark.contract
+def test_native_config_merge():
+    blocks = c.code_blocks((ROOT / "MANUAL.md").read_text("utf8"))
+    for lang, body, _ in blocks:
+        if lang not in c.CONFIG_PARSERS:
+            continue
+        example = c.CONFIG_PARSERS[lang](body)
+        original = {"command": "preserve"}
+        services = {"other": original}
+        for _ in range(2):
+            if lang == "yaml":
+                config = example[0]["insert"][0]["config"]
+                services[config["serverName"]] = config
+            else:
+                services.update(example["mcp_servers" if lang == "toml" else "mcpServers"])
+        assert set(services) == {"other", c.SERVICE} and services["other"] is original
+        assert services[c.SERVICE]["command"] == "uv"
 
 
 @pytest.mark.contract
@@ -265,12 +296,11 @@ def test_published_facts(monkeypatch, kind):
 
 @pytest.mark.unit
 def test_doc_paths_and_version():
-    import tomllib
-
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
-    for name in ("MANUAL.md", "README.md"):
-        text = (ROOT / name).read_text("utf8")
-        assert "v" + project["version"] in text
+    version = subprocess.check_output(
+        ["git", "tag", "--list", "v*", "--sort=-version:refname"], cwd=ROOT, text=True
+    ).splitlines()
+    assert any(tag in (ROOT / "MANUAL.md").read_text("utf8").splitlines()[0] for tag in version)
+    assert "MANUAL.md" in c.release_links((ROOT / "README.md").read_text("utf8"))
     template = json.loads((ROOT / ".mcp.json.example").read_text("utf8"))
     args = template["mcpServers"][c.SERVICE]["args"]
     assert args[-1].replace("\\", "/") == c.INSTALL
