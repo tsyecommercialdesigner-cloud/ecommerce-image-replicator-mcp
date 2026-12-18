@@ -31,9 +31,35 @@
 - **WHEN** 非自包含渠道确需使用成员已有的 uv
 - **THEN** 项目解释器精确到补丁版本，以 `uv.lock` 复现依赖，CI/CD 精确锁定 uv。用户已有 uv 按[实测下限与能力](guide.md#用户环境的-uv-预检)检查，不强制与 CI 同版。企业版解释器仅按 IT 政策取得，不要求成员替换系统 Python。
 
+### Requirement: 按维护风险交付 Python 运行依赖
+
+项目 SHALL 依据[维护风险](../engineering-practices/guide.md#按项目风险分级的软件维护与简化交付机制)选择依赖准备和恢复方式。维护 L1 随整包保留原运行条件，维护 L2 在独立版本目录准备依赖并验证回切，维护 L3 另验自包含独立工具和迁移恢复。
+
+#### Scenario: 更新或恢复运行环境
+- **WHEN** 更新程序包、运行时或项目依赖
+- **THEN** 保留可用原版及必要依赖，切换前验证恢复条件，恢复后核对解释器、模块、原生扩展和真实入口。普通成员按提示操作，由受信流程或维护者核验锁定依据和加载路径，禁止改动全局工具链。
+
+### Requirement: 固定版本维护与离线恢复
+
+公开发行的应用及实际交付的独立维护工具 SHALL 按[固定版本免 API 维护与离线恢复机制](../engineering-practices/guide.md#固定版本免-api-维护与离线恢复机制)核验 Python 依赖及子进程。成员端固定版本维护不得调用 GitHub REST API 或 GraphQL API。
+
+#### Scenario: 本地环境受损且无法联网
+- **WHEN** 在空缓存的隔离实例中损坏现用依赖并恢复更新前的版本
+- **THEN** 按[依赖恢复指南](guide.md#固定版本维护与离线恢复)仅用经过验证的本地材料恢复，检查解释器路径、模块来源、原生扩展与真实入口。必要材料不足或运行环境已失去安全批准时停止，不下载、不改全局环境。
+
 ### Requirement: Python 工具链安装验收
 
 使用 Python 工具链的项目 SHALL 按[Python 工具链安装验收](guide.md#python-工具链安装验收)在[第三层集成测试](../engineering-practices/spec.md#requirement-四级-ci-固定触发边界)中安装锁定的 uv 和受管 CPython，核对虚拟环境实际使用的基础解释器，按锁重建依赖并验证项目入口。既有工具链例外须提供等效证据。
+
+项目 SHALL 按[工作流接入规范](../engineering-practices/spec.md#requirement-github-actions-工作流接入)将 Python 测试接入对应层。`ci.yml` 的 `quality` 仅执行目标分支的两类测试。`release.yml` 的 `release-quality` 独立执行端到端和全量回归，包含适用的格式、静态分析和类型检查。不得为 Python 另设推送触发器或同名检查。
+
+#### Scenario: 配置 Python 测试入口
+- **WHEN** 在[分层脚本](../engineering-practices/guide.md#脚本适配与本地验证)接入 Python 测试
+- **THEN** `dev.ps1` 和 `main.ps1` 使用已准备的解释器，分别选择本层两组测试。每组传递真实退出码并生成独立报告。`release.ps1` 从完整测试配置重新发现回归用例，不继承 PR 过滤条件。
+
+#### Scenario: Python 测试收集异常
+- **WHEN** 项目入口没有收集到本层必需用例、出现导入错误或子进程失败
+- **THEN** 使本次检查失败并记录原因。不得将空结果、未执行的命令或旧报告记为通过。
 
 #### Scenario: 运行器已有同版本 Python
 - **WHEN** 系统解释器或旧虚拟环境也能满足版本声明

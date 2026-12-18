@@ -356,7 +356,8 @@ def validate_matrix(wf):
     assert set(jobs["summary"]["needs"]) == {"full", "build", "install"}
     for group in ("install", "full"):
         assert set(jobs[group]["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest"}
-    assert str(jobs).count("uv build") == 1
+    assert str(jobs).count("release.ps1 -Stage build") == 1
+    assert "uv build" not in str(jobs)
     assert "needs.build.outputs.artifact" in str(jobs["install"])
     return True
 
@@ -374,7 +375,19 @@ def test_contract():
     assert validate_matrix(read("validate"))
     assert "validate" not in read("ci")["jobs"]
     validate = (ROOT / ".github/workflows/validate.yml").read_text()
-    assert "scripts/check.py --level release" in validate
+    entry = (ROOT / "scripts/ci/release.ps1").read_text(encoding="utf8")
+    for stage in ("full", "build", "install"):
+        steps = read("validate")["jobs"][stage]["steps"]
+        assert any(s.get("run") == f"./scripts/ci/release.ps1 -Stage {stage}" for s in steps)
+    assert "scripts/check.py --level release" in entry
+    assert entry.count("uv build") == 1 and "scripts/verify_candidate_install.py dist" in entry
+    assert "pip-audit" in entry and "workflow_dispatch" in entry
+    assert not inputs["create_draft"]["default"]
+    jobs = read("release")["jobs"]
+    assert jobs["verify"]["name"] == "release-quality"
+    assert jobs["publish"]["environment"] == "release"
+    assert "(inputs.create_draft || inputs.publish)" in jobs["publish"]["if"]
+    assert "needs.verify.result == 'success'" in jobs["publish"]["if"]
     assert "'v0.1.7','v0.1.8','v0.1.9','v0.1.10'" in validate
     assert "--candidate $env:TARGET" in validate
     assert "uv build" not in str(read("release")["jobs"]["publish"])

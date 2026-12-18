@@ -33,12 +33,39 @@
 
 ## Node.js 工具链安装验收
 
+按[工作流接入说明](../engineering-practices/guide.md#工作流触发与检查结果)在[分层脚本](../engineering-practices/guide.md#脚本适配与本地验证)调用已声明的 `package.json` 脚本或锁定的项目测试运行器。例如，`dev.ps1` 分别调用 `pnpm run test:unit` 和 `pnpm run test:component`，`main.ps1` 分别调用 `pnpm run test:contract` 和 `pnpm run test:integration`。这些名称仅作示例，已有 npm 项目使用对应的 `npm run` 命令。禁用监听模式，不得用 `--if-present` 或允许零用例的参数掩盖缺失。
+
+例如，完成冻结安装后，保留 `param($Report)`，在 `dev.ps1` 的单元测试块接入本地 Vitest。其他组按实际布局更换目录，包脚本方式须确认报告参数已传给运行器。每组生成独立报告，不能因任务命中缓存而复用旧文件。
+
+```powershell
+Write-CiNote 'pnpm exec vitest run tests/unit'
+pnpm exec vitest run tests/unit --reporter=junit "--outputFile=$Report"
+```
+
+避免在运行测试时隐式重装依赖。pnpm 11 可在 `pnpm-workspace.yaml` 配置 `verifyDepsBeforeRun: error`。检查本地和 CI 实际使用的存储设置，依赖漂移时回到受控的冻结安装步骤，禁止自动改锁或全局放开构建权限。
+
+`release.ps1` 对发行物运行端到端测试并独立发现全部回归用例。含 TypeScript 源码时执行锁定的类型检查，纯 JavaScript 项目无需添加编译器。每个入口核对各脚本的退出码，将实际 Node.js 和包管理器版本、测试范围、数量及结果写入本步摘要。
+
 遵守[四级门禁](../engineering-practices/guide.md#四级-ci-与发布门禁)。第二层只准备测试必需环境，第三层按[项目 CI 验收流程](../engineering-practices/guide.md#工具链安装与兼容性验收)实测安装与依赖复现，第四层用发行包完成端到端和全量回归测试。以下为 Windows 默认组合，其他平台按项目指定的安装方式验证，不要求 NVM for Windows。
 
 1. 在隔离的 Windows 运行器安装 NVM for Windows `2.0.1`，核对路径和 `nvm --version`。依次执行 `nvm install 24.24.0` 和 `nvm use 24.24.0`。新开进程核对 `node`、`npm` 的解析路径及 `process.execPath`、`process.version`、`process.arch`，确认指向刚安装的 Node.js。
 2. 核验并记录该发行版配套的 `npm --version` 和 `npm prefix -g`，确认前缀属于本次隔离环境。使用 pnpm 的项目通过该 npm 执行 `npm install --global pnpm@11.25.0`。核实入口指向该前缀下的普通版 pnpm，在空目录和项目目录均复查 Node.js、npm 的实际路径和版本及 `pnpm --version`。排除预装副本、Corepack 转发或 pnpm 自行下载其他运行时的影响。
 3. 隔离 `NODE_PATH`、祖先目录的 `node_modules` 和既有全局依赖。用提交的 `pnpm-lock.yaml` 执行 `pnpm install --frozen-lockfile`。已有 npm 项目按约定改用 `npm ci`，不额外安装 pnpm 或转换锁文件。
 4. 仅执行当前层的测试及必要构建。含 TypeScript 时用锁定的编译器构建，独立的严格类型检查纳入发布前验收。用目标 Node.js 启动交付入口，按实际依赖验证模块解析、动态加载和原生模块 ABI。
+
+## 按维护风险选择交付方式
+
+维护 L1 随整包保留原运行条件，维护 L2 在独立版本目录准备依赖并验证回切，维护 L3 另验自包含独立工具和迁移恢复。优先交付已构建的 JavaScript 和匹配依赖。切回时检查 `process.execPath`、模块解析、原生扩展 ABI 和 pnpm 链接目标，禁止要求成员重新编译。
+
+普通成员操作指南只列获准入口、可观察结果和求助方式。维护者技术说明记录受支持环境、实际路径、锁定依据和离线恢复方法。复用企业已批准的工具，按影响范围隔离依赖，避免把安装或排障命令交给业务人员。
+
+## 固定版本维护与离线恢复
+
+仅在维护 L3 或实际交付独立工具时，另验其自包含能力和应用损坏时的独立启动。应用的依赖恢复与工具自身运行分开验证。按[固定版本维护要求](../engineering-practices/guide.md#固定版本免-api-维护与离线恢复机制)检查下载器、包管理器、安装脚本和子进程，确认固定版本操作对 GitHub REST 和 GraphQL 均为零请求。发布时处理会隐式访问 API 的依赖，禁止让成员端临时解析发行信息。
+
+保留原版本可直接执行的 JavaScript、资源、原生模块及完整运行依赖。复查 pnpm 链接目标是否仍在受保护的恢复范围内。若必须重建，仅用已验证的本地输入和可用工具，禁止从注册表、Git 或安装脚本下载。`--frozen-lockfile` 只约束锁文件，`--offline` 仍需备齐离线材料并隔离生命周期脚本的外部访问。核对 `process.execPath`、模块实际路径、架构及 ABI，直接运行已恢复的入口。
+
+切换前验证原版可恢复。验收时隔离普通缓存、断开外网并破坏测试副本的现用依赖，保留已核验的独立恢复材料。验证回退无隐式下载，恢复后与原锁或发行清单相符。必要的企业运行时缺失或已撤销时停止并联系 IT，禁止静默降级或改用全局替代品。
 
 ## 企业版 Node.js
 
@@ -59,7 +86,7 @@ npm 用于安装普通版 pnpm，不因此引入 `package-lock.json`。既有 np
 
 按[分层版本策略](../engineering-practices/guide.md#工具链分层版本管理)记录 Node.js、包管理器和 TypeScript 编译器的精确构建版本。使用项目 `packageManager` 声明的工具或受控的项目专用副本完成固定版本构建。
 
-各渠道的独立维护工具与按需提供的自包含应用均按[私有运行环境管理](../engineering-practices/guide.md#私有运行环境管理)分别构建。随包提供私有运行时、编译产物、运行依赖和静态资源，验证模块格式、动态加载及目标平台的原生模块 ABI。排查指向构建机或 pnpm 存储目录的外部链接，隔离 `NODE_PATH`，不得依赖上级目录的 `node_modules` 或在成员端通过安装脚本补下载组件。
+实际交付的独立维护工具与按需提供的自包含应用均按[私有运行环境管理](../engineering-practices/guide.md#私有运行环境管理)分别构建。随包提供私有运行时、编译产物、运行依赖和静态资源，验证模块格式、动态加载及目标平台的原生模块 ABI。排查指向构建机或 pnpm 存储目录的外部链接，隔离 `NODE_PATH`，不得依赖上级目录的 `node_modules` 或在成员端通过安装脚本补下载组件。
 
 仅非自包含渠道按实际需要检查外部工具。使用外部 Node.js 运行已构建入口时核验兼容范围、模块格式及适用的原生模块 ABI。需要安装依赖时还须核验包管理器、锁文件格式和实际安装参数，不强制替换全局版本。
 

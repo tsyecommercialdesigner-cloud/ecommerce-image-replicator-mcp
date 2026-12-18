@@ -44,16 +44,42 @@
 - **WHEN** 准备开发、构建或发布环境
 - **THEN** 先核对实际 Node.js 和 npm，再验证普通版 pnpm 的来源与精确版本。项目不得依赖独立版 pnpm 管理解释器，不因 npm 安装 pnpm 而改换项目锁文件。
 
+### Requirement: 按维护风险交付 Node.js 运行依赖
+
+项目 SHALL 依据[维护风险](../engineering-practices/guide.md#按项目风险分级的软件维护与简化交付机制)选择依赖准备和恢复方式。维护 L1 随整包保留原运行条件，维护 L2 在独立版本目录准备依赖并验证回切，维护 L3 另验自包含独立工具和迁移恢复。
+
+#### Scenario: 更新或恢复运行环境
+- **WHEN** 更新程序包、运行时或项目依赖
+- **THEN** 保留可用原版及必要依赖，切换前验证恢复条件，恢复后核对Node.js 版本、JavaScript 入口、模块实际来源及原生扩展 ABI。普通成员按提示操作，由受信流程或维护者核验锁定依据和加载路径，禁止改动全局工具链。
+
+### Requirement: 固定版本维护与离线恢复
+
+公开发行的应用及实际交付的独立维护工具 SHALL 按[固定版本免 API 维护与离线恢复机制](../engineering-practices/guide.md#固定版本免-api-维护与离线恢复机制)核验 Node.js 依赖及子进程。成员端固定版本维护不得调用 GitHub REST API 或 GraphQL API。
+
+#### Scenario: 本地环境受损且无法联网
+- **WHEN** 在空缓存的隔离实例中损坏现用依赖并恢复更新前的版本
+- **THEN** 按[依赖恢复指南](guide.md#固定版本维护与离线恢复)仅用经过验证的本地材料恢复，检查运行时路径、模块解析来源、原生扩展 ABI 与实际入口。必要材料不足或运行环境已失去安全批准时停止，不下载、不改全局环境。
+
 ### Requirement: Node.js 工具链安装验收
 
 使用 Node.js 工具链的项目 SHALL 按[Node.js 工具链安装验收](guide.md#nodejs-工具链安装验收)在[第三层集成测试](../engineering-practices/spec.md#requirement-四级-ci-固定触发边界)中实际安装并核验 Node.js、配套 npm 和项目包管理器，冻结安装依赖并验证交付入口。Windows 默认经 NVM for Windows 安装和选版。
+
+项目 SHALL 按[工作流接入规范](../engineering-practices/spec.md#requirement-github-actions-工作流接入)将 TypeScript 或 JavaScript 项目的实际测试脚本接入 `ci.yml` 的 `quality` 和 `release.yml` 的 `release-quality`。按目标分支选层，不额外触发推送 CI，不用构建或类型检查代替测试。
+
+#### Scenario: 配置 TypeScript 或 JavaScript 测试入口
+- **WHEN** 将锁定的项目测试运行器接入[分层脚本](../engineering-practices/guide.md#脚本适配与本地验证)
+- **THEN** `dev.ps1` 和 `main.ps1` 分组执行对应层测试，使用非监听模式，逐组核对退出码和独立报告。`release.ps1` 按完整配置重新发现回归用例，禁止复用 PR 的目录过滤。
+
+#### Scenario: 项目测试脚本缺失
+- **WHEN** 项目未配置该层必需命令、未发现适用测试或任一测试进程失败
+- **THEN** 工作流须失败，禁止通过忽略缺失脚本、空套件放行或只报告最后一条命令的结果。
 
 #### Scenario: 项目目录改变实际工具版本
 - **WHEN** 切换 Node.js 或进入项目目录后，同名入口、全局前缀或项目配置可能改变命令解析
 - **THEN** 复核实际进程及包管理器来源和版本。发现预装工具替代、未经批准的版本切换或锁文件不匹配时停止。纯 JavaScript 项目验证运行行为，无需增加 TypeScript 编译步骤。
 
 ### Requirement: 包管理与严格类型检查
-项目 SHALL 默认使用 pnpm，在开发、构建和发布环境固定版本并提交 pnpm-lock.yaml，通过冻结锁文件安装；含 TypeScript 源码时启用 strict 并将实际类型检查纳入 CI。已有 npm 等项目可保留有依据的兼容路径。
+项目 SHALL 默认使用 pnpm，在开发、构建和发布环境固定版本并提交 pnpm-lock.yaml，通过冻结锁文件安装；含 TypeScript 源码时启用 strict 并将独立类型检查纳入发布前完整验收。已有 npm 等项目可保留有依据的兼容路径。
 
 #### Scenario: 新项目与既有项目
 - **WHEN** 选择包管理器或调整类型配置

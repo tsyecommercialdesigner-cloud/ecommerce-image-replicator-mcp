@@ -9,10 +9,11 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from urllib.parse import unquote
 
 import verify_release as vr
 import yaml
-from check_secrets import PATTERNS
+from check_secrets import private_content
 from ci_policy import SHELLS, bash_path, code_blocks
 from markdown_it import MarkdownIt
 
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PARSERS = {"toml": tomllib.loads, "json": json.loads, "yaml": yaml.safe_load}
 SERVICE = "ecommerce-image-replicator"
 INSTALL = "D:/MCP/" + vr.PACKAGE
-PENDING = "<待确认完整SHA>"
+
 PS = r"""
 $text=[Console]::In.ReadToEnd()
 foreach ($block in ($text | ConvertFrom-Json)) {
@@ -80,18 +81,6 @@ def provenance(tag, sha, head, git):
             1,
             "发布来源",
         )
-    diff = git("diff", "--no-renames", "--name-only", sha, head, "--").splitlines()
-    need(diff == ["MANUAL.md"], 1, "回填范围或单独核实混改")
-
-    def instructions(ref):
-        manual = git("show", ref + ":MANUAL.md").replace(PENDING, sha)
-        before, marker, rest = manual.partition(f"\n## {tag} 发行记录\n")
-        need(marker and "\n## " in rest, 1, "回填发行段落")
-        # Keep the release notice and current evidence editable, not the operating steps.
-        before = re.sub(rf"(?m)^> .*?{re.escape(tag)}.*$", "> RELEASE", before, count=1)
-        return before, rest.split("\n## ", 1)[1]
-
-    need(instructions(sha) == instructions(head), 1, "回填夹带操作说明")
 
 
 def release_links(section):
@@ -116,18 +105,15 @@ def published(section, tag, sha):
             .strip()
         )
 
-    # Scope applies to the backfill itself. Later changes must not invalidate it.
-    revision = git("log", "-1", "--format=%H", "--", "MANUAL.md")
-    provenance(tag, sha, revision, git)
-    baseline = os.getenv("BASELINE")
-    if baseline and git("rev-parse", "HEAD:MANUAL.md") != git("rev-parse", baseline + ":MANUAL.md"):
-        paths = git("diff", "--no-renames", "--name-only", baseline, "HEAD", "--")
-        need(paths == "MANUAL.md", 1, "当前 PR 混入其他回填内容")
+    provenance(tag, sha, "HEAD", git)
     info, date = vr.official(tag, sha)
+    need(info["target"] == sha, 1, "发行目标")
+    # The official evidence exists before the separate release-notes PR.
+    if section is None:
+        return
     need(datetime.datetime.fromisoformat(date).tzinfo and date in section, 1, "发布时间及时区")
     links = set(release_links(section))
     need("https://github.com/" + vr.REPO + "/releases/tag/" + tag in links, 1, "Release 链接")
-    need(info["target"] == sha, 1, "发行目标")
     for job in vr.verification_jobs(info):
         need(
             f"https://github.com/{vr.REPO}/actions/runs/{job['run_id']}/job/{job['job_id']}"
@@ -151,51 +137,9 @@ def published(section, tag, sha):
     )
 
 
-def validate(text, level):
-    main = level != "dev"
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
-    tag = "v" + project["version"]
-    lock = tomllib.loads((ROOT / "uv.lock").read_text("utf8"))
-    need(
-        [x["version"] for x in lock["package"] if x["name"] == vr.PACKAGE] == [tag[1:]], 1, "锁版本"
-    )
-    readme = (ROOT / "README.md").read_text("utf8")
-    need(tag in readme, 1, "README 版本")
-    check_readme(readme)
-    titles = [
-        "环境准备",
-        "项目初始化",
-        "可用性测试",
-        "客户端配置",
-        "启动排障",
-        "文件清单",
-        "资源清单",
-        "功能说明",
-        "注意事项",
-        "常见问题",
-    ]
-    parts = re.split(r"(?m)^## (\d+)\. ", text)
-    need(len(parts) == 21, 1, "十节结构")
-    for i, title in enumerate(titles, 1):
-        part = parts[2 * i]
-        need(
-            parts[2 * i - 1] == str(i)
-            and part.startswith(title)
-            and part.partition("\n")[2].strip(),
-            1,
-            title,
-        )
-    need(text.count("```") % 2 == 0 and not any(p.search(text) for p in PATTERNS), 1, "围栏与秘密")
-    hosts = ROOT / "docs/hosts"
-    templates = [
-        "cherry-studio.json",
-        "codex.toml",
-        "claude-code.json",
-        "claude-3p.json",
-        "dsh.cordis.patch.yml",
-    ]
-    ref = json.loads((ROOT / ".mcp.json.example").read_text("utf8"))
-    service = ref["mcpServers"][SERVICE]
+def check_examples(text):
+    templates = {"toml": "codex.toml", "json": "claude-code.json", "yaml": "dsh.cordis.patch.yml"}
+    service = json.loads((ROOT / ".mcp.json.example").read_text("utf8"))["mcpServers"][SERVICE]
     expected = [
         "--directory",
         INSTALL,
@@ -212,111 +156,50 @@ def validate(text, level):
         1,
         "启动模板",
     )
-    examples = []
+    calls = []
     for lang, body, line in code_blocks(text):
-        if lang in ("", "text"):
-            continue
-        if lang in SHELLS:
+        if lang == "powershell":
             parse_shell(lang, body, line)
-            examples.append((lang, body, line))
+            calls.append((body.strip().replace("\\", "/"), line + 1))
             continue
+        need(lang in templates, line, "每种配置仅一份，命令使用 PowerShell")
         try:
             parse = CONFIG_PARSERS[lang]
             data = parse(body)
-            if not templates:
-                continue
-            template = templates.pop(0)
-            need(data == parse((hosts / template).read_text("utf8")), line, "Host 模板")
-            if lang == "toml":
-                need(data["mcp_servers"][SERVICE] == service, line, "Codex 参数")
-            elif lang == "json":
-                need(data == ref, line, "Claude 或 Cherry 参数")
-            else:
+            template = ROOT / "docs/hosts" / templates.pop(lang)
+            need(data == parse(template.read_text("utf8")), line, "模板")
+            if lang == "yaml":
                 config = data[0]["insert"][0]["config"]
                 need(
                     config["serverName"] == SERVICE
                     and config["transport"] == "stdio"
-                    and all(config[k] == v for k, v in service.items())
                     and all("[::1]" not in config["env"][k] for k in ("NO_PROXY", "no_proxy")),
                     line,
                     "DSH 旁路",
                 )
-        except Exception:
-            raise ValueError(f"MANUAL.md:{line} 请修正 {lang} 示例或模板") from None
-    need(
-        not templates
-        and all(
-            x in parts[8]
-            for x in ("Claude-3p", "Claude Code", "Codex", "web", "desktop", "multica")
-        ),
-        1,
-        "Host 和 profile",
-    )
-    for lang in ("powershell", "bash", "zsh"):
-        for cli in ("codex", "claude", "dsh"):
-            commands = [
-                b
-                for language, b, _ in examples
-                if language == lang and re.search(r"(?m)^\s*" + cli + r"(?:\.exe)? ", b)
-            ]
-            need(len(commands) == 1, 1, cli + " " + lang + " 组合")
-            cmd = commands[0].replace("\\", "/").replace("'", "")
-            if cli == "dsh":
-                need(
-                    cmd.count("--profile web --patch") == 2 and "--dump-config" in cmd,
-                    1,
-                    "DSH overlay",
-                )
             else:
-                need(
-                    "mcp get " + SERVICE in cmd
-                    and SERVICE + " -- uv " + " ".join(expected) in cmd
-                    and (
-                        "--transport stdio --scope user" in cmd
-                        if cli == "claude"
-                        else "mcp add" in cmd
-                    ),
-                    1,
-                    cli + " 参数",
-                )
-    section = parts[0].split("## " + tag + " 发行记录")[-1].split("\n## ")[0]
-    (sha,) = re.findall(r"(?m)^\$ExpectedCommit = '([^']+)'", parts[4])
-    need(
-        "git clone --branch " + tag + " --single-branch https://github.com/" + vr.REPO in parts[4]
-        and f"replicator-{tag}" in parts[4]
-        and "rev-parse HEAD" in parts[4],
-        1,
-        "固定安装命令",
-    )
-    header = parts[0].split("\n## ")[0]
-    if sha == PENDING:
-        need(
-            f"候选版 {tag}，待发布" in header
-            and section.strip().startswith(f"待确认。目标标签 {tag}、")
-            and PENDING in section
-            and "暂不可执行" in section
-            and not re.search(
-                r"已经?(?:正式)?发布(?!版本)|发布成功|验收通过|已上线", header + section
-            ),
-            1,
-            "本次候选声明与发行记录",
-        )
-    else:
-        need(
-            PENDING not in text and "待发布" not in header and "待确认" not in section,
-            1,
-            "清除候选占位",
-        )
-        vr.identity(tag, sha)
-        published(section, tag, sha)
+                config = data["mcp_servers" if lang == "toml" else "mcpServers"][SERVICE]
+            need(all(config[k] == v for k, v in service.items()), line, "服务参数")
+        except (ValueError, KeyError, IndexError, TypeError, yaml.YAMLError):
+            raise ValueError(f"MANUAL.md:{line} 请核对 {lang} 配置或模板") from None
+    need(not templates, 1, "TOML、JSON、YAML 配置")
+    return calls
 
-    # Accept only the six documented command forms after shell syntax validation.
-    calls = [
-        (body.strip().replace("\\", "/"), line + 1)
-        for lang, body, line in examples
-        if lang == "powershell" and ".ps1'" in body
-    ]
-    need(len(calls) == 6, 1, "五个入口的六条独立调用")
+
+def check_calls(calls, tag, sha):
+    need(len(calls) == 6, 1, "工具获取和五个维护入口")
+    (clone, line), *calls = calls
+    need(
+        f"$ExpectedCommit = '{sha}'" in clone
+        and f"$Tools = 'D:/MCP-tools/replicator-{tag}'" in clone
+        and f"git clone --branch {tag} --single-branch https://github.com/{vr.REPO} $Tools"
+        in clone.splitlines()
+        and "git -C $Tools rev-parse HEAD" in clone
+        and "$ActualCommit -ne $ExpectedCommit" in clone
+        and "git -C $Tools status --porcelain" in clone,
+        line,
+        "固定工具版本及提交",
+    )
     tools = f"D:/MCP-tools/replicator-{tag}/scripts"
 
     def action(name, suffix=""):
@@ -333,36 +216,109 @@ def validate(text, level):
         calls,
         (
             install,
-            action("diagnose"),
             upgrade,
-            upgrade + " -Overwrite",
+            action("diagnose"),
             rollback,
             action("uninstall"),
         ),
-        ("首装", "诊断", "安全升级", "强制升级", "回滚", "卸载"),
+        ("首装", "安全升级", "诊断", "回滚", "卸载"),
         strict=True,
     ):
         need(re.fullmatch(form, cmd), line, title + "脚本、必填参数及允许的开关")
-    need(calls[3][0] == calls[2][0] + " -Overwrite", calls[3][1], "两种升级的目录参数")
+
+
+def check_links(text, readme):
+    for doc, source in (("MANUAL.md", text), ("README.md", readme)):
+        for link in release_links(source):
+            if link.startswith(("https://", "http://")):
+                continue
+            name, _, anchor = unquote(link).partition("#")
+            path = ROOT / (name or doc)
+            if not path.exists():
+                raise ValueError(f"{doc}:1 请核对本地链接")
+            if path.name == "MANUAL.md" and anchor:
+                need(f"## {anchor}" in text.splitlines(), 1, "手册锚点")
+
+
+def validate(text, level):
+    # All six operations apply here. Check their contents, not a fixed heading count.
+    need(text.count("```") % 2 == 0 and not private_content(text.encode()), 1, "围栏与秘密")
+    calls = check_examples(text)
+    header = text.splitlines()[0]
+    match = re.search(r"\bv\d+\.\d+\.\d+\b", header)
+    need(match and "成员" in header and "维护者" in header, 1, "适用版本和对象")
+    tag = match.group()
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
+    lock = tomllib.loads((ROOT / "uv.lock").read_text("utf8"))
     need(
-        all(
-            name in parts[10]
-            for name in (
-                "UPGRADE_FAILED",
-                "UPGRADE_OK",
-                "ROLLBACK_FAILED",
-                "ROLLBACK_OK",
-                "record.json",
-                "detached HEAD",
-            )
-        ),
+        [x["version"] for x in lock["package"] if x["name"] == vr.PACKAGE] == [project["version"]],
         1,
-        "停止与恢复",
+        "锁版本",
     )
-    if main:
-        for target in re.findall(r"\]\(([^\s)]+)\)", text + (ROOT / "README.md").read_text("utf8")):
-            if not target.startswith(("https://", "http://", "#")):
-                need((ROOT / target.split("#")[0]).exists(), 1, "本地链接")
+    # Local tags can include an unpublished draft. Verify the published target on main.
+    versions = re.findall(r"(?m)^\$ExpectedCommit = '([a-f0-9]{40})'$", text)
+    need(len(versions) == 1, 1, "正式提交")
+    sha = versions[0]
+    local = subprocess.check_output(
+        ["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT, text=True
+    ).strip()
+    need(local == sha, 1, "正式标签指向")
+    readme = (ROOT / "README.md").read_text("utf8")
+    need("MANUAL.md" in release_links(readme), 1, "README 手册入口")
+    check_readme(readme)
+    check_links(text, readme)
+    need(
+        f"https://github.com/{vr.REPO}/releases/tag/{tag}" in release_links(text),
+        1,
+        "正式版下载链接",
+    )
+    prefix = vr.PACKAGE.replace("-", "_") + "-" + tag[1:]
+    for task, terms in {
+        "下载": (prefix + "-py3-none-any.whl", prefix + ".tar.gz", "匿名", "联网"),
+        "安装": ("INSTALL_OK", "INSTALL_FAILED"),
+        "配置": (
+            "Codex CLI",
+            "config.toml",
+            "Claude Code",
+            ".claude.json",
+            "DeepSeek Harness",
+            "cordis.patch.yml",
+            "合并",
+            "保留",
+            "重启",
+            "replicator://input-contract",
+            "ZHENZHEN_GEMINILLM_API_KEY",
+            "ZHENZHEN_GPTIMAGEGEN_API_KEY",
+        ),
+        "升级": ("UPGRADE_OK", "UPGRADE_FAILED", "-Overwrite", "停服", "record.json"),
+        "维护": (
+            "DIAGNOSE_OK",
+            "ROLLBACK_OK",
+            "ROLLBACK_FAILED",
+            "离线",
+            "新增",
+            "UNINSTALL_OK",
+            "卸载",
+        ),
+        "使用": (
+            "references/",
+            "products/",
+            "brief/",
+            "prepare_run",
+            "授权",
+            "收费",
+            "execute_run",
+            "run_id",
+            "get_run",
+            "artifacts/",
+        ),
+    }.items():
+        for term in terms:
+            need(term in text, 1, f"{task}步骤中的 {term}")
+    check_calls(calls, tag, sha)
+    if level != "dev":
+        record = ROOT / "docs/releases" / f"{tag}.md"
+        published(record.read_text("utf8") if record.exists() else None, tag, sha)
         for name in (
             "install.ps1",
             "diagnose.ps1",
@@ -377,7 +333,7 @@ def validate(text, level):
         need(
             "Overwrite" in (ROOT / "scripts/maintenance-entry.ps1").read_text("utf8"), 1, "强制参数"
         )
-    print("MANUAL.md: 10 sections, 5 Host templates, 9 CLI blocks, 6 maintenance calls", tag, level)
+    print("MANUAL.md: 6 tasks, 3 stdio formats, PowerShell", tag, level)
 
 
 if __name__ == "__main__":
@@ -389,5 +345,5 @@ if __name__ == "__main__":
         raise SystemExit(
             str(exc)
             if str(exc).startswith(("MANUAL.md:", "README.md:"))
-            else "MANUAL.md:1 请核对版本、工具、正式证据和必需章节"
+            else "MANUAL.md:1 请核对版本、工具、正式证据和适用步骤"
         ) from None

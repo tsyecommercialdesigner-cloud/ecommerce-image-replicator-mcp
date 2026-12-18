@@ -10,11 +10,13 @@ PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): 
 MESSAGES = {
     "PreToolUse": (
         "写入 MANUAL.md 前，请完整阅读本项目 openspec/specs/manual-writing/spec.md "
-        "和 openspec/specs/manual-writing/guide.md。重写时核对必需章节，"
-        "发布回填时核对正式标签、完整 SHA 和验收证据。"
+        "和 openspec/specs/manual-writing/guide.md。只保留六项任务的适用步骤，"
+        "发布回填时用发行记录核对版本、入口和限制。"
     ),
     "PostToolUse": (
-        "请对最终 MANUAL.md 运行本项目 AGENTS.md 中的手册校验命令并逐项复核内容。"
+        "请对最终 MANUAL.md 运行本项目 AGENTS.md 中的手册校验命令，按角色逐项复核。"
+        "只保留下载、安装、配置、升级、维护、使用。命令默认用 PowerShell。"
+        "MCP 配置按 TOML、JSON、YAML 各写一份适用片段，复核本级升级与安全恢复。"
         "未运行或失败时报告原因，修复后复验。此提醒未执行校验。"
     ),
 }
