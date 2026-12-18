@@ -97,6 +97,17 @@ def test_collection(tmp_path, marks, ok):
     assert (r.returncode == 0) == ok
 
 
+def test_six_task_manual_scope(monkeypatch):
+    text = (ROOT / "MANUAL.md").read_text(encoding="utf8").strip()
+    assert policy.docs_only(["MANUAL.md"])
+    monkeypatch.setattr(policy, "git", lambda *_: text.replace("0.1.11", "0.1.12"))
+    assert policy.docs_only(["MANUAL.md"], "base")
+    assert not policy.docs_only(["MANUAL.md", "README.md"], "base")
+    monkeypatch.setattr(policy, "git", lambda *_: text.replace("-Workspace", "-Unsafe"))
+    assert not policy.docs_only(["MANUAL.md"], "base")
+    assert not policy.manual_facts_only(text, text.replace("3.12.14", "3.13.0"))
+
+
 def test_routes_and_diff(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, "CHECKOUT", tmp_path)
     monkeypatch.setattr(policy, "ROOT", tmp_path)
@@ -290,6 +301,33 @@ def test_windows_bash(tmp_path, monkeypatch, layout):
     bash.touch()
     monkeypatch.setattr(shutil, "which", lambda _: str(root / layout / "git.exe"))
     assert Path(policy.bash_path()) == bash
+
+
+@pytest.mark.parametrize("branch", ["dev", "main"])
+def test_project_pr_rules(branch):
+    import json
+
+    config = ROOT / ".github"
+    wf = yaml.safe_load((config / "workflows/ci.yml").read_text(encoding="utf8"))
+    policy = json.loads((config / f"rulesets/{branch}.json").read_text(encoding="utf8"))
+    assert policy["target"] == "branch" and policy["enforcement"] == "active"
+    assert policy["conditions"]["ref_name"] == {"include": [f"refs/heads/{branch}"], "exclude": []}
+    assert policy["bypass_actors"] == []
+    rules = {rule["type"]: rule.get("parameters") for rule in policy["rules"]}
+    assert {"deletion", "non_fast_forward"} <= rules.keys()
+    assert rules["pull_request"]["required_approving_review_count"] == 0
+    assert rules["pull_request"]["allowed_merge_methods"] == ["merge"]
+    required = rules["required_status_checks"]
+    assert required["strict_required_status_checks_policy"]
+    assert required["required_status_checks"] == [{"context": "quality", "integration_id": 15368}]
+    assert [k for k, job in wf["jobs"].items() if job.get("name") == "quality"] == ["result"]
+    steps = wf["jobs"]["checks"]["steps"]
+    entry = next(s for s in steps if s.get("name") == "Run selected PR tests")
+    assert f"./scripts/ci/{branch}.ps1" in entry["run"]
+    scripts = ROOT / "scripts/ci"
+    assert f"-Level {branch}" in (scripts / f"{branch}.ps1").read_text(encoding="utf8")
+    for path in scripts.glob("*.ps1"):
+        assert "_NOT_CONFIGURED" not in path.read_text(encoding="utf8")
 
 
 def test_triggers_and_gate():

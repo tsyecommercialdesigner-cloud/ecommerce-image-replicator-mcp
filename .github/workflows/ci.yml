@@ -1,4 +1,5 @@
-name: CI
+name: PR verification
+run-name: "${{ github.event_name == 'pull_request' && format('PR #{0} / {1} / {2}', github.event.number, github.base_ref, github.event.pull_request.base.sha) || format('Queue / {0} / {1}', github.event.merge_group.base_ref, github.sha) }}"
 on:
   pull_request:
     branches: [dev, main]
@@ -21,13 +22,21 @@ jobs:
       head: ${{ steps.select.outputs.head }}
       digest: ${{ steps.select.outputs.digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Match main candidate to this repository's dev tree
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+          test "$GITHUB_HEAD_REF" = dev
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')"
       - id: select
         run: python scripts/ci_policy.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: candidate-${{ github.run_attempt }}
           path: candidate.json
@@ -49,7 +58,7 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.level == 'main' && '["windows-latest","ubuntu-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -66,8 +75,8 @@ jobs:
           SETUP_UV: ${{ steps.uv.outputs.uv-path }}
         run: python scripts/ci_policy.py --toolchain
       - run: uv sync --locked
-      - name: Run current scope
-        shell: bash
+      - name: Run selected PR tests
+        shell: pwsh
         env:
           BASELINE: ${{ needs.plan.outputs.base }}
           CANDIDATE_DIGEST: ${{ needs.plan.outputs.digest }}
@@ -76,9 +85,12 @@ jobs:
           SCOPE: ${{ needs.plan.outputs.scope }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python scripts/ci_policy.py --confirm
-          uv run --no-sync python scripts/check.py --level "$LEVEL" --scope "$SCOPE"
+          switch -CaseSensitive ($env:LEVEL) {
+            'dev'  { & ./scripts/ci/dev.ps1 }
+            'main' { & ./scripts/ci/main.ps1 }
+            default { throw 'Unknown test layer' }
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - id: report
         shell: bash
         env:
@@ -103,7 +115,7 @@ jobs:
               print(platform+"="+data["sha"],file=out)
           PY
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: checks-${{ matrix.os }}-${{ github.run_attempt }}
           path: .cache/validation/

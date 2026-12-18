@@ -63,7 +63,21 @@ def changed(base, head="HEAD"):
         return []
 
 
-def docs_only(paths):
+def manual_facts_only(before, after):
+    """An operational change needs the regular layer, even in a manual-only PR."""
+
+    def normalize(text):
+        version = re.search(r"\bv(\d+\.\d+\.\d+)\b", text.partition("\n")[0])
+        commit = re.search(r"(?m)^\$ExpectedCommit = '([a-f0-9]{40})'$", text)
+        if not version or not commit:
+            return None
+        return text.replace(commit[1], "<commit>").replace(version[1], "<version>")
+
+    original = normalize(before)
+    return original is not None and original == normalize(after)
+
+
+def docs_only(paths, base=None):
     if not paths or not set(paths) <= DOCS:
         return False
     try:
@@ -77,10 +91,14 @@ def docs_only(paths):
             text = doc.read_text("utf8")
             blocks = code_blocks(text)
             languages = {lang for lang, _, _ in blocks}
-            if path == "MANUAL.md" and not all(
-                lang in languages for lang in ("powershell", "bash", "zsh", "json", "toml", "yaml")
-            ):
-                return False
+            if path == "MANUAL.md":
+                if not {"powershell", "json", "toml", "yaml"} <= languages:
+                    return False
+                if base and (
+                    paths != ["MANUAL.md"]
+                    or not manual_facts_only(git("show", base + ":MANUAL.md"), text.strip())
+                ):
+                    return False
             if path == "README.md" and (
                 "powershell" not in languages or "scripts/check.py" not in text
             ):
@@ -93,7 +111,7 @@ def docs_only(paths):
             ):
                 return False
         return True
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         return False
 
 
@@ -125,7 +143,7 @@ def plan(event, payload, ref, head):
     if target not in ("dev", "main") or not re.fullmatch("[a-f0-9]{40}", base) or base == "0" * 40:
         raise ValueError("Unknown candidate")
     paths = changed(base, head)
-    docs = docs_only(paths)
+    docs = docs_only(paths, base)
     return dict(
         level=target,
         base=base,

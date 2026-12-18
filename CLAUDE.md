@@ -4,6 +4,8 @@
 
 开始工作时先读取并遵守根目录 [AGENTS.md](AGENTS.md)。项目背景、真实命令和公共协作规则以该文件及仓库现状为依据。
 
+修改手册前执行 [手册维护要求](AGENTS.md#手册维护)，按六项任务核对成员和维护者的操作。模板基线核实与选择性同步见 [模板同步指南](TEMPLATE_SYNC.md)。
+
 ## OpenSpec
 
 使用 OpenSpec 2.0 Skills，先通过 status / instructions 获取当前状态和指引，再规划、修订、实施、同步或归档；学习阶段逐份生成、逐份审阅，明确 apply 后实施。
