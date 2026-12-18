@@ -4,7 +4,7 @@
 关闭相关 MCP 后，在原 Git 安装目录升级，保留原环境。
 .DESCRIPTION
 请按 MANUAL.md 先核对独立工具副本。在普通 PowerShell 7 中运行一次。
--ProjectDir <安装目录> -Tag v0.1.11 -ExpectedCommit <完整提交> -BackupRoot <备份目录> -Workspace <项目目录>
+-ProjectDir <安装目录> -Tag v0.1.12 -ExpectedCommit <完整提交> -BackupRoot <备份目录> -Workspace <项目目录>
 无项目且无历史任务时可用 -NoWorkspace 代替 -Workspace。
 多项目用 -Workspace 目录数组，自定义状态根用 -StateDir。显式直连用 -ProxyMode direct。
 显式 -Overwrite 保存并还原两层源码改动，默认安全模式。

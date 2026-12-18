@@ -42,10 +42,12 @@ jobs:
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=
       - name: Run preflight and full regression
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/ci/release.ps1 -Stage full
       - if: runner.os == 'Windows'
         run: |
-          foreach ($version in 'v0.1.7','v0.1.8','v0.1.9','v0.1.10') {
+          foreach ($version in 'v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11') {
             uv run --no-sync python tests/upgrade_roundtrip.py --baseline $version --candidate $env:TARGET
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

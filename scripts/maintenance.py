@@ -197,7 +197,11 @@ PROBE = runpy.run_path(str(ROOT / "scripts/runtime_probe.py"))
 RELEASE = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
 SECRETS = runpy.run_path(str(ROOT / "scripts/check_secrets.py"))
 # Upgrade origins do not grant exemptions from release verification.
-KNOWN = {**RELEASE["HISTORY"], "0.1.10": "54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538"}
+KNOWN = {
+    **RELEASE["HISTORY"],
+    "0.1.10": "54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538",
+    "0.1.11": "8d63383d87fb224fcfce98e51eb7853dea9cfee2",
+}
 SUPPORTED = set(KNOWN) | {
     tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
 }
