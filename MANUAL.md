@@ -1,10 +1,10 @@
-# 竞品图复刻 MCP 快速操作手册 · v0.1.11 · Windows 成员与维护者
+# 竞品图复刻 MCP 快速操作手册 · v0.1.12 · Windows 成员与维护者
 
 ## 下载
 
-打开 [v0.1.11 正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.11)。已由团队部署的成员可直接去[配置](#配置)。需要安装时，把版本和目标电脑交给维护者。公开附件可匿名下载，无需 Git、GitHub 账号、GitHub CLI 或令牌。
+打开 [v0.1.12 正式版](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.12)。已由团队部署的成员可直接去[配置](#配置)。需要安装时，把版本和目标电脑交给维护者。公开附件可匿名下载，无需 Git、GitHub 账号、GitHub CLI 或令牌。
 
-本版提供 `ecommerce_image_replicator_mcp-0.1.11-py3-none-any.whl` 和 `ecommerce_image_replicator_mcp-0.1.11.tar.gz`。它们是 Python 包，不含完整运行环境。请勿解压覆盖已有安装。若页面要求登录、来源不明或文件不全，请停止并联系维护者。
+本版提供 `ecommerce_image_replicator_mcp-0.1.12-py3-none-any.whl` 和 `ecommerce_image_replicator_mcp-0.1.12.tar.gz`。它们是 Python 包，不含完整运行环境。请勿解压覆盖已有安装。若页面要求登录、来源不明或文件不全，请停止并联系维护者。
 
 **维护者**　固定下载页不依赖更新查询。下述受管安装及升级仍需联网访问 GitHub、发行验证接口和依赖源。遇到限流，等额度恢复后再试。无法核实正式版本时保留原安装，不绕过验证。
 
@@ -12,11 +12,11 @@
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$ExpectedCommit = '8d63383d87fb224fcfce98e51eb7853dea9cfee2'
+$ExpectedCommit = 'aeaf8605df10fcab3120b237ee423f59934116bd'
 if ($ExpectedCommit -notmatch '^[a-f0-9]{40}$') { throw '请先取得正式发布的独立完整提交' }
-$Tools = 'D:\MCP-tools\replicator-v0.1.11'
+$Tools = 'D:\MCP-tools\replicator-v0.1.12'
 if (Test-Path -LiteralPath $Tools) { throw '工具目录已存在，先核对来源及版本，勿覆盖' }
-git clone --branch v0.1.11 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $Tools
+git clone --branch v0.1.12 --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp $Tools
 if ($LASTEXITCODE) { throw '取得工具失败' }
 $ActualCommit = git -C $Tools rev-parse HEAD
 if ($LASTEXITCODE -or $ActualCommit -ne $ExpectedCommit) { throw '工具版本错误' }
@@ -33,7 +33,7 @@ if ($LASTEXITCODE -or $Changes) { throw '请使用同一提交的干净工具副
 **维护者**　确认 `D:\MCP\ecommerce-image-replicator-mcp` 为空或不存在，且与工具、业务和备份目录互相独立。在安装目录外执行一次。
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\install.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '8d63383d87fb224fcfce98e51eb7853dea9cfee2'
+& 'D:\MCP-tools\replicator-v0.1.12\scripts\install.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.12 -ExpectedCommit 'aeaf8605df10fcab3120b237ee423f59934116bd'
 ```
 
 退出码为 0、返回 `INSTALL_OK` 且版本和目录正确后再配置。若有 `cleanup_warning`，仅处理提示中的临时目录。遇 `INSTALL_FAILED` 或中断，先核实失败阶段和已写入内容，勿清空原目录。
@@ -114,14 +114,14 @@ args = [
 
 ## 升级
 
-v0.1.7、v0.1.8、v0.1.9、v0.1.10 的受管 Git 安装均可直接升到 v0.1.11。保存工作和原 `run_id`，等任务结束，停用所有共用该安装的 MCP 和自动拉起功能。仍有写入、来源不明、使用 ZIP 安装或有未处理改动时先停下，交给维护者。
+v0.1.7、v0.1.8、v0.1.9、v0.1.10、v0.1.11 的受管 Git 安装均可直接升到 v0.1.12。保存工作和原 `run_id`，等任务结束，停用所有共用该安装的 MCP 和自动拉起功能。仍有写入、来源不明、使用 ZIP 安装或有未处理改动时先停下，交给维护者。
 
 **维护者**　按[下载](#下载)准备独立工具。确认空间、权限和备份目录，列全实际业务工作区及状态目录。将示例工作区改为实际路径，多目录传给 `-Workspace` 路径数组，自定义状态根另传 `-StateDir`。工具会保留配置、原环境、任务和产物。
 
 默认执行安全升级。若本地修改导致停止，先核对并处理。只有在明确获准覆盖可恢复的已跟踪改动时，才在同一命令末尾追加 `-Overwrite`，备份的改动不会自动套用到新版。两种方式只选一种。
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.11 -ExpectedCommit '8d63383d87fb224fcfce98e51eb7853dea9cfee2' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator'
+& 'D:\MCP-tools\replicator-v0.1.12\scripts\upgrade.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Tag v0.1.12 -ExpectedCommit 'aeaf8605df10fcab3120b237ee423f59934116bd' -BackupRoot 'D:\MCP-backups' -Workspace 'D:\EcommerceImageReplicator'
 ```
 
 检查退出码为 0、`UPGRADE_OK`、目标版本和提交。按备份 ID 保留本次完整备份及 `record.json`，再按[维护](#维护)复核。遇 `UPGRADE_FAILED`、中断或 `PENDING`，保持停服。后者可能涉及上次切换，按 `previous.backup_id` 定位上次记录，不删锁、不重复升级。
@@ -133,7 +133,7 @@ v0.1.7、v0.1.8、v0.1.9、v0.1.10 的受管 Git 安装均可直接升到 v0.1.1
 **维护者 · 只读诊断**　用原工具核对安装、依赖和协议。需要核实业务路径时补充实际 `-Workspace`、`-StateDir`，处理中断时用 `-Record` 指定对应记录的绝对路径。
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\diagnose.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp'
+& 'D:\MCP-tools\replicator-v0.1.12\scripts\diagnose.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp'
 ```
 
 退出码为 0 且显示 `DIAGNOSE_OK` 后逐项查看结果。未检查项不算通过。若状态未知、记录不符或出现 `DIAGNOSE_FAILED`，保留现场，先查明原因。
@@ -141,7 +141,7 @@ v0.1.7、v0.1.8、v0.1.9、v0.1.10 的受管 Git 安装均可直接升到 v0.1.1
 **维护者 · 离线回滚**　保持停服，先保护新增数据。确认原版本安全、数据仍兼容，保留了本次工具、完整备份和原解释器，才用本次记录恢复升级前的实际版本。不要用旧数据库覆盖新增任务。材料缺失、数据不兼容或上次回滚中断时停止并交给项目维护者。
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\rollback.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Record (Read-Host '本次 record.json 的绝对路径')
+& 'D:\MCP-tools\replicator-v0.1.12\scripts\rollback.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp' -Record (Read-Host '本次 record.json 的绝对路径')
 ```
 
 退出码为 0 且 `ROLLBACK_OK` 对应原提交和备份 ID 才可继续。出现 `ROLLBACK_FAILED` 或 `RECOVERY_MISSING` 时保持停服，核对同一备份的恢复材料，不能拼用其他记录。
@@ -151,7 +151,7 @@ v0.1.7、v0.1.8、v0.1.9、v0.1.10 的受管 Git 安装均可直接升到 v0.1.1
 **维护者 · 卸载**　明确获准后停服，先迁出自建文件，保护配置、业务数据和恢复材料。确认安装路径及移除范围后执行。
 
 ```powershell
-& 'D:\MCP-tools\replicator-v0.1.11\scripts\uninstall.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp'
+& 'D:\MCP-tools\replicator-v0.1.12\scripts\uninstall.ps1' -ProjectDir 'D:\MCP\ecommerce-image-replicator-mcp'
 ```
 
 退出码为 0 且显示 `UNINSTALL_OK` 后核对保留项。默认保留配置、任务、产物、恢复材料和共享环境。删除客户端注册或彻底清理数据须另行授权。遇 `UNINSTALL_FAILED` 时核实已移除的文件，不递归删除安装目录。
