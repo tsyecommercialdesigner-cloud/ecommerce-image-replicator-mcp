@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -100,7 +101,9 @@ def test_collection(tmp_path, marks, ok):
 def test_six_task_manual_scope(monkeypatch):
     text = (ROOT / "MANUAL.md").read_text(encoding="utf8").strip()
     assert policy.docs_only(["MANUAL.md"])
-    monkeypatch.setattr(policy, "git", lambda *_: text.replace("0.1.11", "0.1.12"))
+    target = re.search(r"\bv\d+\.\d+\.\d+\b", text.splitlines()[0])
+    assert target
+    monkeypatch.setattr(policy, "git", lambda *_: text.replace(target[0][1:], "9.99.999"))
     assert policy.docs_only(["MANUAL.md"], "base")
     assert not policy.docs_only(["MANUAL.md", "README.md"], "base")
     monkeypatch.setattr(policy, "git", lambda *_: text.replace("-Workspace", "-Unsafe"))

@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
+    "v0.1.11": "8d63383d87fb224fcfce98e51eb7853dea9cfee2",
     "v0.1.10": "54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538",
     "v0.1.9": "2d7c1bca7bd875c256ad21335e7f9f57fc89f6f5",
     "v0.1.8": "4fc5cd50f3100727be0a56031892ee78e17a356b",
@@ -113,7 +114,13 @@ def main():
     try:
         install, workspace = temporary / "installation", temporary / "workspace"
         workspace.mkdir()
-        real = args.candidate and args.baseline in {"v0.1.7", "v0.1.8", "v0.1.9", "v0.1.10"}
+        real = args.candidate and args.baseline in {
+            "v0.1.7",
+            "v0.1.8",
+            "v0.1.9",
+            "v0.1.10",
+            "v0.1.11",
+        }
         # Do not import a published target tag into candidate-only fixtures.
         clone_args = ["git", "clone", "--no-local", "--no-checkout"]
         if real:
@@ -170,7 +177,7 @@ def main():
                 )
                 # Fixtures only: tag an unpublished candidate inside disposable clones.
                 run(["git", "tag", target, candidate], clone)
-        if real and args.baseline == "v0.1.10":
+        if real and args.baseline == "v0.1.11":
             fresh = temporary / "fresh"
             fresh.mkdir()
 
