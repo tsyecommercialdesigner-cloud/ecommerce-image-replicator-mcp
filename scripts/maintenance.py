@@ -944,7 +944,8 @@ def finish(status, action, **values):
 def installation_trial(status):
     trial = tempfile.TemporaryDirectory(prefix="eir-install-")
     try:
-        yield trial.name
+        # Windows TEMP may use a short user name. Canonicalize only our own trial.
+        yield str(Path(trial.name).resolve())
     finally:
         # Windows may briefly hold the cloned directory after git exits.
         for attempt in range(5):

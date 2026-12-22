@@ -1461,6 +1461,24 @@ def test_git_rollback_preserves_existing_data(repo, recovery, monkeypatch, capsy
 
 
 @pytest.mark.component
+def test_install_trial_canonical_temp_root(tmp_path, monkeypatch):
+    alias = tmp_path / "subdir"
+    alias.mkdir()
+    original = m.tempfile.TemporaryDirectory
+
+    def aliased_trial(**kwargs):
+        trial = original(dir=tmp_path, **kwargs)
+        trial.name = str(alias / ".." / Path(trial.name).name)
+        return trial
+
+    monkeypatch.setattr(m.tempfile, "TemporaryDirectory", aliased_trial)
+    with m.installation_trial({}) as folder:
+        assert Path(folder).parent == tmp_path.resolve()
+        m.safe(Path(folder) / "uv.lock")
+    assert not Path(folder).exists()
+
+
+@pytest.mark.component
 @pytest.mark.parametrize(
     "code, failures, expected", [(32, 0, 1), (32, 1, 2), (32, 6, 5), (5, 1, 1)]
 )
