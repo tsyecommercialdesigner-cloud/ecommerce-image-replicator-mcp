@@ -137,9 +137,21 @@ def published(section, tag, sha):
     )
 
 
-def check_examples(text):
+def material(name: str, revision: str | None) -> str:
+    """Read historical inputs from the checked tag without switching the worktree."""
+    if revision is None:
+        return (ROOT / name).read_text("utf8")
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"{revision}:{name}"], cwd=ROOT, stderr=subprocess.PIPE
+        ).decode()
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"MANUAL.md:1 缺少对应标签材料 {name}") from exc
+
+
+def check_examples(text, revision=None):
     templates = {"toml": "codex.toml", "json": "claude-code.json", "yaml": "dsh.cordis.patch.yml"}
-    service = json.loads((ROOT / ".mcp.json.example").read_text("utf8"))["mcpServers"][SERVICE]
+    service = json.loads(material(".mcp.json.example", revision))["mcpServers"][SERVICE]
     expected = [
         "--directory",
         INSTALL,
@@ -166,8 +178,8 @@ def check_examples(text):
         try:
             parse = CONFIG_PARSERS[lang]
             data = parse(body)
-            template = ROOT / "docs/hosts" / templates.pop(lang)
-            need(data == parse(template.read_text("utf8")), line, "模板")
+            template = "docs/hosts/" + templates.pop(lang)
+            need(data == parse(material(template, revision)), line, "模板")
             if lang == "yaml":
                 config = data[0]["insert"][0]["config"]
                 need(
@@ -227,46 +239,104 @@ def check_calls(calls, tag, sha):
         need(re.fullmatch(form, cmd), line, title + "脚本、必填参数及允许的开关")
 
 
-def check_links(text, readme):
-    for doc, source in (("MANUAL.md", text), ("README.md", readme)):
-        for link in release_links(source):
-            if link.startswith(("https://", "http://")):
-                continue
-            name, _, anchor = unquote(link).partition("#")
-            path = ROOT / (name or doc)
-            if not path.exists():
-                raise ValueError(f"{doc}:1 请核对本地链接")
-            if path.name == "MANUAL.md" and anchor:
-                need(f"## {anchor}" in text.splitlines(), 1, "手册锚点")
+def check_windows_calls(text: str) -> None:
+    """Check the five inline package commands in operation order, without running them."""
+    target = " -Tag $trusted.tag -ExpectedCommit $trusted.target"
+    expected = [
+        "install -ProjectDir $app" + target,
+        "upgrade -ProjectDir $app -BackupRoot $backup -Workspace $workspace -StateDir $state"
+        + target,
+        "diagnose -ProjectDir $app",
+        "rollback -ProjectDir $app -Record $record",
+        "uninstall -ProjectDir $app",
+    ]
+    commands = [
+        (number, command)
+        for number, line in enumerate(text.splitlines(), 1)
+        for command in re.findall(r"`(& \$launcher[^`]*)`", line)
+    ]
+    need(len(commands) == len(expected), 1, "Windows 包五个维护入口")
+    for (line, command), suffix in zip(commands, expected, strict=True):
+        need(
+            command == "& $launcher @verified -Action " + suffix,
+            line,
+            "Windows 包 " + suffix.split()[0] + " 操作及必填参数",
+        )
 
 
-def validate(text, level):
-    # All six operations apply here. Check their contents, not a fixed heading count.
-    need(text.count("```") % 2 == 0 and not private_content(text.encode()), 1, "围栏与秘密")
-    calls = check_examples(text)
+def check_links(document: Path, source: str, manual: str) -> None:
+    for link in release_links(source):
+        if link.startswith(("https://", "http://")):
+            continue
+        line = source.count("\n", 0, max(0, source.find(link))) + 1
+        name, _, anchor = unquote(link).partition("#")
+        path = document.parent / name if name else document
+        if not path.exists():
+            raise ValueError(f"{document.name}:{line} 请核对本地链接")
+        if anchor and path.suffix.lower() == ".md":
+            target = (
+                manual
+                if path in (document, ROOT / "MANUAL.md") and path.name == "MANUAL.md"
+                else path.read_text("utf8")
+            )
+            titles = re.findall(r"^#{1,6} (.+)$", target, re.M)
+            if not any(
+                re.sub(r"[^\w -]", "", t).lower().replace(" ", "-") == anchor.lower()
+                for t in titles
+            ):
+                raise ValueError(f"{document.name}:{line} 请核对文档锚点")
+
+
+def validate(text, level, *, document=None, offline=False):
+    document = document or ROOT / "MANUAL.md"
+    copy = document != ROOT / "MANUAL.md"
+    need(
+        text.strip() and text.count("```") % 2 == 0 and not private_content(text.encode()),
+        1,
+        "围栏与秘密",
+    )
     header = text.splitlines()[0]
+    if not copy:
+        calls = check_examples(text)
     match = re.search(r"\bv\d+\.\d+\.\d+\b", header)
     need(match and "成员" in header and "维护者" in header, 1, "适用版本和对象")
     tag = match.group()
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
-    lock = tomllib.loads((ROOT / "uv.lock").read_text("utf8"))
-    need(
-        [x["version"] for x in lock["package"] if x["name"] == vr.PACKAGE] == [project["version"]],
-        1,
-        "锁版本",
-    )
+    if copy:
+        need(tag == document.parent.name and "本地" in header, 1, "实施副本标签与本地用途")
+    else:
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
+        lock = tomllib.loads((ROOT / "uv.lock").read_text("utf8"))
+        need(
+            [x["version"] for x in lock["package"] if x["name"] == vr.PACKAGE]
+            == [project["version"]],
+            1,
+            "锁版本",
+        )
+    if copy:
+        if tuple(map(int, tag[1:].split("."))) < (0, 1, 11):
+            check_links(document, text, text)
+            raise ValueError("MANUAL.md:1 旧版仅检查声明、隐私及链接，操作未核实，请按原版手册核对")
+        calls = check_examples(text, "refs/tags/" + tag)
     # Local tags can include an unpublished draft. Verify the published target on main.
-    versions = re.findall(r"(?m)^\$ExpectedCommit = '([a-f0-9]{40})'$", text)
+    versions = re.findall(
+        r"(?m)^\$ExpectedCommit = '([a-f0-9]{40})'$", calls[0][0] if calls else ""
+    )
     need(len(versions) == 1, 1, "正式提交")
     sha = versions[0]
     local = subprocess.check_output(
-        ["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT, text=True
+        ["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"],
+        cwd=ROOT,
+        text=True,
+        stderr=subprocess.PIPE,
     ).strip()
     need(local == sha, 1, "正式标签指向")
-    readme = (ROOT / "README.md").read_text("utf8")
-    need("MANUAL.md" in release_links(readme), 1, "README 手册入口")
-    check_readme(readme)
-    check_links(text, readme)
+    revision = sha if copy else None
+    if not copy:
+        readme = (ROOT / "README.md").read_text("utf8")
+        need("MANUAL.md" in release_links(readme), 1, "README 手册入口")
+        check_readme(readme)
+        check_links(ROOT / "README.md", readme, text)
+    check_links(document, text, text)
     need(
         f"https://github.com/{vr.REPO}/releases/tag/{tag}" in release_links(text),
         1,
@@ -316,9 +386,12 @@ def validate(text, level):
         for term in terms:
             need(term in text, 1, f"{task}步骤中的 {term}")
     check_calls(calls, tag, sha)
+    if not copy or vr.windows_required(tag) or "start_windows.ps1" in text or "$launcher" in text:
+        check_windows_calls(text)
     if level != "dev":
         record = ROOT / "docs/releases" / f"{tag}.md"
-        published(record.read_text("utf8") if record.exists() else None, tag, sha)
+        if not offline:
+            published(record.read_text("utf8") if record.exists() else None, tag, sha)
         for name in (
             "install.ps1",
             "diagnose.ps1",
@@ -329,21 +402,46 @@ def validate(text, level):
             "smoke.py",
             "maintenance-entry.ps1",
         ):
-            need((ROOT / "scripts" / name).is_file(), 1, "维护入口")
+            need(material("scripts/" + name, revision), 1, "维护入口")
+        need("Overwrite" in material("scripts/maintenance-entry.ps1", revision), 1, "强制参数")
+    if offline:
+        print("离线复核，尚未在线核实正式标签、提交、附件摘要、验收作业与实际入口")
+    print(document.relative_to(ROOT), "6 tasks, 3 stdio formats, PowerShell", tag, level)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--level", choices=["dev", "main", "release"], default="main")
+    parser.add_argument(
+        "--manual", type=Path, help="根手册或 .local/manuals/<正式标签>/MANUAL.md，相对调用目录"
+    )
+    parser.add_argument("--offline", action="store_true", help="仅本地文档复核，不授予发布资格")
+    args = parser.parse_args(argv)
+    if args.offline and args.level == "release":
+        parser.error("正式验收不可使用 --offline")
+    raw = args.manual or ROOT / "MANUAL.md"
+    path = Path(os.path.abspath(raw))
+    label = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path.name
+    try:
         need(
-            "Overwrite" in (ROOT / "scripts/maintenance-entry.ps1").read_text("utf8"), 1, "强制参数"
+            path == ROOT / "MANUAL.md"
+            or (
+                path.parent.parent == ROOT / ".local/manuals"
+                and path.name == "MANUAL.md"
+                and re.fullmatch(r"v\d+\.\d+\.\d+", path.parent.name)
+            ),
+            1,
+            "目标路径",
         )
-    print("MANUAL.md: 6 tasks, 3 stdio formats, PowerShell", tag, level)
+        need(path.resolve() == path, 1, "实际目标路径")
+        need(path.is_file(), 1, "文件缺失")
+        validate(path.read_text("utf8"), args.level, document=path, offline=args.offline)
+    except Exception as exc:
+        reason = str(exc)
+        if not reason.startswith(("MANUAL.md:", "README.md:")):
+            reason = "MANUAL.md:1 请核对本地标签、版本材料、工具和正式证据"
+        raise SystemExit(reason.replace("MANUAL.md:", f"{label}:", 1)) from None
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--level", choices=["dev", "main", "release"], default="main")
-    try:
-        validate((ROOT / "MANUAL.md").read_text("utf8"), parser.parse_args().level)
-    except Exception as exc:
-        raise SystemExit(
-            str(exc)
-            if str(exc).startswith(("MANUAL.md:", "README.md:"))
-            else "MANUAL.md:1 请核对版本、工具、正式证据和适用步骤"
-        ) from None
+    main()

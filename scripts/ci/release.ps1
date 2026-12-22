@@ -12,18 +12,25 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_di
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '../..')
 try {
     # release.py 的 plan 已核对版本、锁文件、目标历史及第三层候选。
-    if ((git rev-parse --show-object-format=storage) -cne 'sha1' -or
-        $env:TARGET -cnotmatch '^[0-9a-f]{40}$' -or (git rev-parse HEAD) -cne $env:TARGET) {
+    $size = switch (git rev-parse --show-object-format=storage) {
+        'sha1' { 40 }
+        'sha256' { 64 }
+        default { throw 'Unknown Git format' }
+    }
+    if ($env:TARGET -cnotmatch "^[0-9a-f]{$size}$" -or $env:TARGET -match '^0+$' -or
+        (git rev-parse HEAD) -cne $env:TARGET) {
         throw '当前检出与本仓库发布目标不符。'
     }
     switch ($Stage) {
         'full' {
+            uv run --no-sync python scripts/check.py --level e2e
             uv run --no-sync python scripts/check.py --level release
             uv run --no-sync pip-audit
         }
         'build' {
             if (Test-Path -LiteralPath dist) { throw '构建目录必须为全新目录。' }
             uv build
+            python scripts/windows_bundle.py --fetch
         }
         'install' {
             # 下载步骤已核对冻结摘要。再确认安装和 stdio 探测未改变附件。

@@ -7,11 +7,16 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import tomllib
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+WINDOWS_BASELINES = ("v0.1.12", "v0.1.7", "v0.1.8", "v0.1.9", "v0.1.10", "v0.1.11", "package")
 TARGETS = {
+    "v0.1.12": "aeaf8605df10fcab3120b237ee423f59934116bd",
     "v0.1.11": "8d63383d87fb224fcfce98e51eb7853dea9cfee2",
     "v0.1.10": "54c3dd1cb6c0ea5806cfc4ac8fc66d8fd2777538",
     "v0.1.9": "2d7c1bca7bd875c256ad21335e7f9f57fc89f6f5",
@@ -55,12 +60,233 @@ def candidate_tag(project_toml):
     return "v" + tomllib.loads(project_toml)["project"]["version"]
 
 
+def candidate_materials(dist, pins, sha):
+    import runpy
+
+    vr = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
+    files = vr["local"](dist)
+    (wheel,) = dist.glob("*.whl")
+    tag = "v" + wheel.name.split("-")[1]
+    packages = vr["packages"](tag, files)
+    info = dict(
+        format=3,
+        repository=vr["REPO"],
+        tag=tag,
+        target=sha,
+        version=tag[1:],
+        candidate=dict(run_id=1, attempt=1),
+        release=dict(run_id=2, attempt=1),
+        publication=dict(run_id=3, attempt=1),
+        packages=packages,
+        manifest_sha256=vr["digest"](vr["canonical"](packages)),
+    )
+    (dist / vr["EVIDENCE"]).write_bytes(vr["canonical"](info))
+    record = vr["member_record"](
+        info, "isolated candidate", vr["bootstrap_hash"](files), vr["managed"](files)
+    )
+    pins.write_bytes(vr["canonical"](record))
+    return tag
+
+
+def monitored_entry(run, command, env, counts):
+    # A local rejecting proxy counts attempted API calls, including failed CONNECTs.
+    class Reject(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_CONNECT(self):
+            host = self.path.split(":")[0]
+            key = "github" if host == "api.github.com" else "other"
+            counts[key] += 1
+            self.send_error(429)
+
+        do_GET = do_POST = do_CONNECT
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Reject) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        previous = env.copy()
+        proxy = f"http://127.0.0.1:{server.server_port}"
+        worker.start()
+        try:
+            env.update(
+                HTTP_PROXY=proxy,
+                HTTPS_PROXY=proxy,
+                ALL_PROXY=proxy,
+                NO_PROXY="localhost,127.0.0.1,::1",
+            )
+            result = run(command)
+        finally:
+            env.clear()
+            env.update(previous)
+            server.shutdown()
+            worker.join()
+    assert counts == {"github": 0, "other": 0}
+    return result
+
+
+def offline_entry(run, command, env, report, mode, op):
+    previous = env.copy()
+    env.update(UV_OFFLINE="1", REPLICATOR_OFFLINE_CACHE=env["UV_CACHE_DIR"])
+    counts = {"github": 0, "other": 0}
+    report["observations"][f"{mode}/{op}"] = counts
+    try:
+        return monitored_entry(run, command, env, counts)
+    finally:
+        env.clear()
+        env.update(previous)
+        for key in counts:
+            report["proxy_attempts"][key] += counts[key]
+
+
+def windows_matrix(args, temporary, env, run, report):
+    dist = temporary / "downloads"
+    dist.mkdir()
+    for path in args.dist.iterdir():
+        if path.name.endswith((".whl", ".tar.gz", ".zip")):
+            shutil.copyfile(path, dist / path.name)
+    pins = temporary / "pins.json"
+    tools = temporary / "tools"
+    tag = candidate_materials(dist, pins, args.candidate)
+    env.update(GIT_TERMINAL_PROMPT="0", UV_PYTHON_DOWNLOADS="never")
+    for key in list(env):
+        if key.startswith(("GH_", "GITHUB_")):
+            env.pop(key)
+    # Warm only the isolated dependency cache before monitoring member commands.
+    if env.get("UV_OFFLINE") != "1":
+        warm = temporary / "warm"
+        warm.mkdir()
+        with zipfile.ZipFile(next(dist.glob("*.zip"))) as z:
+            for name in ("pyproject.toml", "uv.lock"):
+                z.extract(name, warm)
+        run(
+            ["uv", "sync", "--locked", "--no-dev", "--no-install-project", "--python", "3.12.14"],
+            warm,
+        )
+    report["observations"] = {}
+    report["modes"] = {}
+    counts = report["proxy_attempts"] = {"github": 0, "other": 0}
+    report["scope"] = "proxy-aware children only, no system packet capture"
+    for mode in ("default", "overwrite"):
+        case = temporary / mode
+        case.mkdir()
+        app, workspace = case / "app", case / "work"
+        workspace.mkdir()
+        backup = case / "backup"
+
+        def entry(op, *options, app=app, mode=mode):
+            command = [
+                "pwsh",
+                "-NoProfile",
+                "-File",
+                ROOT / "scripts/start_windows.ps1",
+                "-Pins",
+                pins,
+                "-Files",
+                dist,
+                "-Tools",
+                tools,
+                "-Action",
+                op,
+                "-ProjectDir",
+                app,
+                *options,
+            ]
+            result = offline_entry(run, command, env, report, mode, op)
+            return json.loads(result.splitlines()[-1])
+
+        target = ["-Tag", tag, "-ExpectedCommit", args.candidate]
+        if args.baseline == "package":
+            entry("install", *target)
+        else:
+            run(["git", "clone", "--no-local", "--no-checkout", ROOT, app])
+            run(["git", "switch", "--detach", args.baseline], app)
+            assert run(["git", "rev-parse", "HEAD"], app) == TARGETS[args.baseline]
+            run(
+                [
+                    "git",
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp",
+                ],
+                app,
+            )
+            run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12.14"], app)
+        config = app / ".env"
+        config.write_text(
+            "ZHENZHEN_GEMINILLM_API_KEY=fixture-not-a-real-key\n"
+            "ZHENZHEN_GPTIMAGEGEN_API_KEY=fixture-not-a-real-key\n"
+        )
+        python = app / ".venv/Scripts/python.exe"
+        probe = ROOT / "tests/fixtures/upgrade_probe.py"
+        run([python, probe, "seed", app, workspace, case])
+        entry("diagnose")
+        if mode == "overwrite" and args.baseline != "package":
+            (app / "README.md").write_bytes(b"index\n")
+            run(["git", "add", "README.md"], app)
+            (app / "README.md").write_bytes(b"disk\n")
+            (app / "LICENSE").unlink()
+        saved = snapshot([config, workspace])
+        result = entry(
+            "upgrade",
+            *target,
+            "-BackupRoot",
+            backup,
+            "-Workspace",
+            workspace,
+            *(["-Overwrite"] if mode == "overwrite" else []),
+        )
+        assert snapshot([config, workspace]) == saved
+        assert result["target"] == args.candidate
+        run([python, probe, "upgrade", app, workspace, case])
+        (workspace / "new pending receipt").write_text("pending")
+        saved = snapshot([config, workspace])
+        record = backup / result["backup_id"] / "record.json"
+        if mode == "overwrite":
+            (record.parent / "original/.venv").rename(case / "unavailable")
+        python.unlink()
+        previous = env.copy()
+        env.update(UV_OFFLINE="1", UV_CACHE_DIR=str(case / "empty"))
+        restored = entry("rollback", "-Record", record)
+        assert restored["rebuilt"] == (mode == "overwrite")
+        assert snapshot([config, workspace]) == saved
+        if args.baseline != "package":
+            assert run(["git", "rev-parse", "HEAD"], app) == TARGETS[args.baseline]
+            if mode == "overwrite":
+                assert run(["git", "show", ":README.md"], app) == "index"
+                assert (app / "README.md").read_bytes() == b"disk\n" and not (
+                    app / "LICENSE"
+                ).exists()
+        run([python, probe, "rollback", app, workspace, case])
+        if args.baseline == "package":
+            entry("uninstall")
+            assert config.exists() and not python.exists()
+        env.clear()
+        env.update(previous)
+        report["modes"][mode] = {
+            "source": args.baseline,
+            "rollback": restored["marker"],
+            "status": "passed",
+        }
+    required = {"diagnose", "upgrade", "rollback"}
+    if args.baseline == "package":
+        required.update({"install", "uninstall"})
+    assert set(report["observations"]) == {
+        f"{mode}/{op}" for mode in ("default", "overwrite") for op in required
+    }
+    assert not any(counts.values())
+    report.update(status="passed", candidate=args.candidate, rest_attempts=0, graphql_attempts=0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", help="Git ref to verify against --baseline, then roll back")
-    parser.add_argument("--baseline", choices=TARGETS, default="v0.1.2")
+    parser.add_argument("--baseline", choices=[*TARGETS, "package"], default="v0.1.2")
+    parser.add_argument("--dist", type=Path)
     args = parser.parse_args()
-    reports = ROOT / ".cache/validation"
+    if args.dist and (not args.candidate or args.baseline not in WINDOWS_BASELINES):
+        parser.error("Specify supported Windows baseline and candidate")
+    reports = Path(os.getenv("CHECK_REPORTS", ROOT / ".cache/validation"))
     reports.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix="upgrade-", dir=ROOT / ".cache"))
     logs = []
@@ -76,7 +302,7 @@ def main():
     for key in list(env):
         if "API_KEY" in key or key.startswith("GIT_"):
             env.pop(key)
-    if not env.get("UV_OFFLINE"):
+    if not env.get("UV_OFFLINE") or not env.get("UV_CACHE_DIR"):
         env["UV_CACHE_DIR"] = str(temporary / "cache")
     env["PYTHONUTF8"] = "1"
     env["UV_LINK_MODE"] = "copy"
@@ -108,26 +334,21 @@ def main():
                         except ValueError:
                             continue
                         print(failure.get("stage"), failure.get("code"), failure.get("switched"))
+            if args[0] != "pwsh":
+                print("isolated probe:", result.stderr.splitlines()[-4:])
             raise RuntimeError(f"Step {len(logs)} failed with exit {result.returncode}")
         return result.stdout.strip()
 
     try:
+        if args.dist:
+            windows_matrix(args, temporary, env, run, report)
+            print(json.dumps(report))
+            return
         install, workspace = temporary / "installation", temporary / "workspace"
         workspace.mkdir()
-        real = args.candidate and args.baseline in {
-            "v0.1.7",
-            "v0.1.8",
-            "v0.1.9",
-            "v0.1.10",
-            "v0.1.11",
-        }
-        # Do not import a published target tag into candidate-only fixtures.
-        clone_args = ["git", "clone", "--no-local", "--no-checkout"]
-        if real:
-            clone_args.append("--no-tags")
-        run([*clone_args, ROOT, install])
-        if real:
-            run(["git", "fetch", "--no-tags", ROOT, "tag", args.baseline], install)
+        if args.baseline == "package" or args.candidate and args.baseline in WINDOWS_BASELINES:
+            parser.error("Windows candidate migration requires --dist and --candidate")
+        run(["git", "clone", "--no-local", "--no-checkout", ROOT, install])
         probe = ROOT / "tests/fixtures/upgrade_probe.py"
         retained = []
         phases = (("seed", "v0.1.1"), ("upgrade", "v0.1.2"), ("rollback", "v0.1.1"))
@@ -135,186 +356,11 @@ def main():
             candidate = run(["git", "rev-parse", f"{args.candidate}^{{commit}}"], install)
             report["candidate"] = candidate
             phases = (("seed", args.baseline), ("upgrade", candidate), ("rollback", args.baseline))
-        if real:
-            tools = temporary / "tools"
-            run([*clone_args, ROOT, tools])
-            run(["git", "switch", "--detach", candidate], tools)
-            target = candidate_tag(run(["git", "show", candidate + ":pyproject.toml"], tools))
-            run(["git", "fetch", "--no-tags", ROOT, "tag", args.baseline], tools)
-            # Only this disposable tool commit substitutes the remote release lookup.
-            api = tools / "scripts/verify_release.py"
-            with api.open("a", encoding="utf8") as f:
-                f.write(
-                    "\ndef official(tag,sha):\n"
-                    f"    require((tag,sha)==('{target}','{candidate}'))\n"
-                )
-            run(["git", "add", "scripts/verify_release.py"], tools)
-            run(
-                [
-                    "git",
-                    "-c",
-                    "user.name=Fixture",
-                    "-c",
-                    "user.email=a@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "-qm",
-                    "isolated release fixture",
-                ],
-                tools,
-            )
-            for clone in (install, tools):
-                run(
-                    [
-                        "git",
-                        "remote",
-                        "set-url",
-                        "origin",
-                        "https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp",
-                    ],
-                    clone,
-                )
-                # Fixtures only: tag an unpublished candidate inside disposable clones.
-                run(["git", "tag", target, candidate], clone)
-        if real and args.baseline == "v0.1.11":
-            fresh = temporary / "fresh"
-            fresh.mkdir()
-
-            def entry(op, *args):
-                result = json.loads(
-                    run(
-                        [
-                            "pwsh",
-                            "-NoProfile",
-                            "-NonInteractive",
-                            "-File",
-                            tools / f"scripts/{op}.ps1",
-                            "-ProjectDir",
-                            fresh,
-                            *args,
-                        ]
-                    )
-                )
-                assert result["marker"].startswith(op.upper() + "_OK")
-                return result
-
-            entry("install", "-Tag", target, "-ExpectedCommit", candidate)
-            assert entry("diagnose")["checks"]["protocol"] == "通过"
-            (fresh / ".env").write_bytes(b"# retain")
-            (fresh / ".replicator").mkdir()
-            (fresh / ".replicator/state").write_bytes(b"local")
-            (fresh / "user.txt").write_bytes(b"keep")
-            (fresh / ".git" / "old-backup").write_bytes(b"restore")
-            retained_files = [
-                fresh / ".env",
-                fresh / ".replicator",
-                fresh / "user.txt",
-                fresh / ".git" / "old-backup",
-            ]
-            inventory = snapshot(retained_files)
-            assert entry("uninstall")["processes"]
-            assert inventory == snapshot(retained_files)
-            assert not (fresh / ".venv").exists() and not (fresh / "pyproject.toml").exists()
-            assert (fresh / ".env").read_bytes() == b"# retain" and (
-                fresh / ".replicator/state"
-            ).read_bytes() == b"local"
-            report["fresh_install_diagnose_uninstall"] = True
-            # A second installation has no local business data. Displace the entire
-            # checkout, including .git and the retained environment, before rollback.
-            fresh = temporary / "empty-instance"
-            run([*clone_args, ROOT, fresh])
-            run(["git", "fetch", "--no-tags", ROOT, "tag", args.baseline], fresh)
-            run(
-                [
-                    "git",
-                    "remote",
-                    "set-url",
-                    "origin",
-                    run(["git", "remote", "get-url", "origin"], tools),
-                ],
-                fresh,
-            )
-            run(["git", "switch", "--detach", args.baseline], fresh)
-            run(["git", "tag", target, candidate], fresh)
-            run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12.14"], fresh)
-            folder = temporary / "external"
-            upgraded = entry(
-                "upgrade",
-                "-Tag",
-                target,
-                "-ExpectedCommit",
-                candidate,
-                "-BackupRoot",
-                folder,
-                "-NoWorkspace",
-            )
-            fresh.rename(temporary / "unavailable-root")
-            restored = entry("rollback", "-Record", folder / upgraded["backup_id"] / "record.json")
-            assert restored["backup_id"] == upgraded["backup_id"] and restored["rebuilt"]
-            assert run(["git", "rev-parse", "HEAD"], fresh) == TARGETS[args.baseline]
-            assert run(["git", "remote", "get-url", "origin"], fresh) == run(
-                ["git", "remote", "get-url", "origin"], tools
-            )
-            report["missing_root"] = True
-        record_path = None
         for phase, tag in phases:
             before = snapshot(retained)
             assert run(["git", "rev-parse", f"{tag}^{{commit}}"], install) == TARGETS.get(tag, tag)
-            if real and phase != "seed":
-                command = [
-                    "pwsh",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-File",
-                    tools / f"scripts/{phase}.ps1",
-                    "-ProjectDir",
-                    install,
-                ]
-                if phase == "upgrade":
-                    command.extend(
-                        [
-                            "-Tag",
-                            target,
-                            "-ExpectedCommit",
-                            candidate,
-                            "-BackupRoot",
-                            temporary / "safe copies",
-                            "-Workspace",
-                            workspace,
-                        ]
-                    )
-                else:
-                    command.extend(["-Record", record_path])
-                    if args.baseline == "v0.1.8":
-                        old_env = Path(json.loads(record_path.read_text("utf8"))["saved_env"])
-                        assert old_env.resolve().is_relative_to(temporary.resolve())
-                        old_env.rename(temporary / "unavailable")
-                        report["missing_env"] = True
-                if phase == "upgrade" and args.baseline == "v0.1.9":
-                    command.append("-Overwrite")
-                    (install / "README.md").write_bytes(b"staged\n")
-                    run(["git", "add", "README.md"], install)
-                    (install / "README.md").write_bytes(b"disk\r\n")
-                    (install / "LICENSE").unlink()
-                elif phase == "upgrade" and args.baseline == "v0.1.8":
-                    command.append("-Overwrite:$false")
-                out = run(command)
-                report[phase + "_tool"] = json.loads(out.splitlines()[-1])
-                result = report[phase + "_tool"]
-                assert result["status"] == "passed" and out.count(phase.upper() + "_OK") == 1
-                if phase == "upgrade":
-                    record_path = temporary / "safe copies" / result["backup_id"] / "record.json"
-                elif args.baseline == "v0.1.9":
-                    assert result["backup_id"] == report["upgrade_tool"]["backup_id"]
-                    assert run(["git", "show", ":README.md"], install) == "staged"
-                    assert (install / "README.md").read_bytes() == b"disk\r\n" and not (
-                        install / "LICENSE"
-                    ).exists()
-                assert run(["git", "rev-parse", "HEAD"], install) == TARGETS.get(tag, tag)
-            else:
-                run(["git", "switch", "--detach", "--no-overwrite-ignore", tag], install)
-                run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12"], install)
+            run(["git", "switch", "--detach", "--no-overwrite-ignore", tag], install)
+            run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12"], install)
             assert snapshot(retained) == before, "Upgrade changed retained files or ACLs"
             private = install / ".env"
             if phase == "seed":
@@ -337,16 +383,6 @@ def main():
                 assert all(current[k] == v for k, v in original_artifacts.items())
             if phase == "upgrade":
                 retained.append(install / ".replicator")
-            if real and phase == "upgrade":
-                receipt = workspace / "new pending receipt"
-                receipt.write_bytes(b"pending")
-                retained.append(receipt)
-            if real and phase == "rollback":
-                assert receipt.read_bytes() == b"pending"
-                record = json.loads(record_path.read_text("utf8"))
-                assert record["stage"] == "rolled_back"
-                assert "new pending receipt" in record["rollback_files"][str(workspace)]
-                report["new_receipt_preserved"] = True
         report.update(
             status="passed",
             retained_bytes_and_acls=True,

@@ -40,6 +40,12 @@ def private_path(name: str) -> bool:
     )
 
 
+def private_delivery(name: str) -> bool:
+    """Exclude local notes and backups without changing upgrade ownership policy."""
+    parts = name.replace("\\", "/").lower().split("/")
+    return bool({".local", "backups", "backup"} & set(parts)) or parts[-1].endswith(".bak")
+
+
 def private_content(content: bytes) -> bool:
     """Check ordinary assignments and JSON object keys without reporting their values."""
     text = content.decode("utf-8-sig", "replace")
@@ -63,6 +69,31 @@ def private_content(content: bytes) -> bool:
     return bool(re.search(assignment, text))
 
 
+def config_text(name: str) -> bool:
+    """Limit structured credential checks to common text and configuration formats."""
+    return name.lower().endswith(
+        (
+            ".env.example",
+            ".json.example",
+            ".md",
+            ".json",
+            ".toml",
+            ".yaml",
+            ".yml",
+            ".txt",
+            ".ini",
+            ".cfg",
+        )
+    )
+
+
+def delivery_content(name: str, content: bytes) -> bool:
+    """The Actions runtime token expression is a reference, not a literal key."""
+    if name.startswith(".github/workflows/"):
+        content = re.sub(rb"(?m)^\s*GH_TOKEN: *\$\{\{ github\.token \}\} *\r?$", b"", content)
+    return private_content(content)
+
+
 def main():
     paths = (
         subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=ROOT)
@@ -84,6 +115,7 @@ def main():
                 "docs",
                 "openspec",
                 ".github",
+                ".agents/hooks.json",
             ],
             cwd=ROOT,
         )
@@ -92,10 +124,20 @@ def main():
     )
     failures = []
     for name in sorted(set(paths) - {""}):
+        if (
+            private_delivery(name)
+            or private_path(name)
+            or (name.lower().endswith("/manual.md") and name != "MANUAL.md")
+        ):
+            failures.append(f"{name}: private path or extra manual")
+            continue
         path = ROOT / name
         if not path.is_file():
             continue
         content = path.read_text(encoding="utf-8", errors="replace")
+        if config_text(name) and delivery_content(name, content.encode("utf8")):
+            failures.append(f"{name}: sensitive content")
+            continue
         for pattern in PATTERNS:
             for match in pattern.finditer(content):
                 failures.append(f"{name}:{content[: match.start()].count(chr(10)) + 1}")

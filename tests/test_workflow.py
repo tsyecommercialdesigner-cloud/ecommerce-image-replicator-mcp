@@ -633,3 +633,16 @@ async def test_v1_operation_proof(setup, case, reverse):
                     )
         assert not p.analysis and not p.submissions
         assert all(before[k] == dict(j.records(k)) for k in ["manifest", "run_job"])
+
+
+@pytest.mark.parametrize("branch", ["dev", "main"])
+def test_branch_protection_definition(branch):
+    path = Path(__file__).resolve().parents[1] / ".github/rulesets" / f"{branch}.json"
+    config = json.loads(path.read_text("utf8"))
+    rules = {r["type"]: r.get("parameters") for r in config["rules"]}
+    assert not config["bypass_actors"] and "merge_queue" not in rules
+    assert rules["pull_request"]["allowed_merge_methods"] == ["merge"]
+    assert rules["pull_request"]["required_approving_review_count"] == 0
+    assert rules["required_status_checks"]["required_status_checks"] == [
+        {"context": "quality", "integration_id": 15368}
+    ]

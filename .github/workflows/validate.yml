@@ -2,9 +2,12 @@ name: Release validation
 on:
   workflow_call:
     inputs:
+      candidate: {required: true, type: string}
       target_sha: {required: true, type: string}
       tag: {required: true, type: string}
     outputs:
+      digest:
+        value: ${{ jobs.build.outputs.digest }}
       artifact:
         value: ${{ jobs.build.outputs.artifact }}
 permissions:
@@ -45,12 +48,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/ci/release.ps1 -Stage full
-      - if: runner.os == 'Windows'
-        run: |
-          foreach ($version in 'v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11') {
-            uv run --no-sync python tests/upgrade_roundtrip.py --baseline $version --candidate $env:TARGET
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -60,7 +57,7 @@ jobs:
           if-no-files-found: error
   build:
     needs: full
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       digest: ${{ steps.manifest.outputs.digest }}
@@ -89,6 +86,7 @@ jobs:
           path: |
             dist/*.whl
             dist/*.tar.gz
+            dist/*.zip
           if-no-files-found: error
   install:
     needs: build
@@ -120,9 +118,16 @@ jobs:
       - name: Test both frozen packages end to end
         shell: pwsh
         run: ./scripts/ci/release.ps1 -Stage install
+      - name: Verify historical upgrades and rollbacks
+        if: runner.os == 'Windows'
+        run: |
+          foreach ($version in 'v0.1.12','v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11','package') {
+            uv run --no-sync python tests/upgrade_roundtrip.py --baseline $version --candidate $env:TARGET --dist dist
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
   summary:
     needs: [full, build, install]
-    name: verify ${{ inputs.target_sha }} ${{ needs.build.outputs.digest }}
+    name: verify ${{ inputs.target_sha }} ${{ needs.build.outputs.digest }} ${{ inputs.candidate }} ${{ needs.build.outputs.artifact }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

@@ -1,13 +1,13 @@
 # CONVENTIONS.md — MCP Server 项目约定
 
-适用于开发 MCP Server 的开发人员与编码 Agent。核心约束如下；细节按改动范围读取。
+适用于开发 MCP Server 的开发人员与编码 Agent。手册与 Skill 写后复核、无 Hook 时的人工检查统一按[项目指令](AGENTS.md#手册维护)执行。核心约束如下；细节按改动范围读取。
 
 ## 工作流
 
 - 先读相关需求、验收标准与源码；采用 spec-kit 时读取项目原则及当前功能的 spec、plan、tasks、contracts。同步需求、实现、测试和文档，不用改写规范掩盖缺陷；任务状态遵从既有系统。
 - 分支采用 `feature/* → dev → main`：feature 从 dev 创建并通过 PR 合回 dev，不直接进入 main；dev 可积累多个功能，main 保持可发布，不直接开发。单人维护由维护者本人、Agent 与 CI/CD 协作评审，不强制其他人 Review 或独立人工批准；CI 不替代代码评审，Agent 不冒称他人批准。
 - main 与 dev 日常不强求 SHA 一致；先核对提交及文件差异，main 有 dev 缺失的实际变更时同步。正式发布后可按需快进 dev，须先确认祖先关系、保留 dev 独有提交并遵守授权及分支保护；禁止强推或绕过保护。细则见工程指南第 3 节。
-- 按阶段检查：feature PR 按改动轻检查，dev 合入不重复同套 push CI、不发布；dev → main 发布 PR 完整验收并生成候选产物；main 按合并差异复验，不强制全量重跑；仅在实际发布时由一个受控入口执行 CD。复用验证与产物须核对相关输入及摘要一致，缓存命中不算通过。未经授权不提交、推送、合并或发布；不绕过检查、不强推默认分支。细则见工程指南第 3–4 节。
+- 分层检查、合并门禁与独立发布验收统一遵循[项目指令](AGENTS.md#engineering-practices)和[Git 协作规范](openspec/specs/git-collaboration/spec.md)。
 - MCP 提供契约明确、可复用的能力；任务方法与业务 SOP 按需由 Skills 承载，不强制配套 Skill。关键约束由代码、工作流与权限机制落实。
 - 不继承示例项目的业务名称、工具数量、密钥字段或架构限制；SDK、协议、传输、Host 兼容范围与实际依赖分别核实，变更边界须有任务依据。
 
@@ -21,7 +21,7 @@
 ## 配置与交付
 
 - 本地凭据固定读取实际项目根 `.env`，不随 Host 工作目录变化；逐字段 `.env` → 进程 → Windows 当前用户环境，仅缺失可回退，空值、非法值、重复或读取/解析失败须报错。仅提交空密钥 `.env.example`，更新保留用户 `.env`。
-- 成员默认从项目实际 GitHub 仓库获取已通过 CI 的发布版本，Windows 默认安装于 `D:\MCP\<project_name>`，安装锁定依赖并完成必要构建；日常用 uv `--no-sync` 或实际 Node 入口启动。成员手册的 Host 接入仅提供本地 stdio；ZIP 仅为明确需要时的可选交付。
+- 成员默认从项目实际 GitHub 仓库获取已通过 CI 的发布版本，Windows 默认安装于 `D:\MCP\<project_name>`，安装锁定依赖并完成必要构建；日常用 uv `--no-sync` 或实际 Node 入口启动。成员手册的 Host 接入仅提供本地 stdio；Windows ZIP 仅在对应版本获准交付并核实同批材料后推荐。
 - `.gitignore` 按用途排除秘密、本地状态、依赖、缓存、构建与测试生成物；用正反例验证顶层及子项目规则，保留测试源码、安全 fixtures、锁、CI 配置和共享文档。不整体忽略测试或隐藏正式产物。
 - 保留用户配置和无关文件；不以清空环境、删除锁或覆盖私有文件代替修复。
 
@@ -29,6 +29,6 @@
 
 - 开发、测试、依赖、CI/CD、发布或 `.gitignore` 变更前：按范围读 [工程与 CI/CD 规范](docs/ENGINEERING-GUIDE.md)。
 - 接口、权限、副作用或 Skill 协作变更前：读 [能力契约与运行边界](docs/ENGINEERING-GUIDE.md#6-能力契约与运行边界)。
-- 安装、启动、升级、README/MANUAL、Host 配置或交付变更前：读 [手册与交付规范](docs/MANUAL-WRITING-GUIDE.md)。
+- 安装、启动、升级、README/MANUAL、Host 配置或交付变更前：读 [手册维护要求](AGENTS.md#手册维护)。
 
 复用时将所选约定和 `.gitignore` 放在消费仓库根目录，两份指南放在其 `docs/`；已有文件先合并。三种约定保持相同核心正文，只调整标题与适用对象。

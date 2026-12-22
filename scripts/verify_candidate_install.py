@@ -25,7 +25,8 @@ def members(names):
         raise ValueError("Duplicate member")
     for name in names:
         if (
-            secrets["private_path"](name)
+            secrets["private_delivery"](name)
+            or secrets["private_path"](name)
             or name.startswith("/")
             or "\\" in name
             or ":" in name
@@ -45,8 +46,23 @@ def members(names):
 
 def check_templates(names, read):
     for name in names:
-        if name.lower().split("/")[-1] == ".env.example" and secrets["private_content"](read(name)):
+        if secrets["config_text"](name) and secrets["delivery_content"](name, read(name)):
             raise ValueError("Private template content")
+
+
+def check_windows_contents(package: zipfile.ZipFile) -> None:
+    """The portable toolchain includes native libraries. Check privacy separately."""
+    for name in package.namelist():
+        if secrets["private_delivery"](name):
+            raise ValueError("Private Windows member")
+        if name.startswith("private/") and name.lower().endswith(".pem"):
+            # Embedded CA bundles are public certificates, not operator keys.
+            data = package.read(name)
+            if b"-----BEGIN CERTIFICATE-----" in data and b"PRIVATE KEY" not in data:
+                continue
+        if secrets["private_path"](name):
+            raise ValueError("Private Windows member")
+    check_templates(package.namelist(), package.read)
 
 
 def call(*args, cwd=None):
@@ -93,7 +109,23 @@ def main():
         args.directory.mkdir(exist_ok=False)
         for name, data in files.items():
             (args.directory / name).write_bytes(data)
-    items = vr["packages"](tag, vr["local"](args.directory))
+    files = vr["local"](args.directory)
+    items = vr["packages"](tag, files)
+    (wheel,) = args.directory.glob("*.whl")
+    (source,) = args.directory.glob("*.tar.gz")
+    expected = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
+    for package in (wheel, source):
+        check_archive(package, expected)
+    if vr["windows_required"](tag):
+        # Both platforms check the wheel and lock inside the same archive.
+        managed = vr["managed"](files)
+        with zipfile.ZipFile(args.directory / vr["windows_name"](tag)) as package:
+            check_windows_contents(package)
+            for name in ("uv.lock", "pyproject.toml"):
+                expected = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+                vr["require"](package.read(name).replace(b"\r\n", b"\n") == expected)
+                vr["require"](managed[name] == vr["digest"](package.read(name)))
+    del files
     digest = vr["digest"](vr["canonical"](items))
     print(items, digest)
     if args.download:
@@ -107,11 +139,6 @@ def main():
     cache.mkdir(exist_ok=True)
     temp = Path(tempfile.mkdtemp(prefix="candidate-install-", dir=cache))
     try:
-        (wheel,) = args.directory.glob("*.whl")
-        (source,) = args.directory.glob("*.tar.gz")
-        expected = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
-        for package in (wheel, source):
-            check_archive(package, expected)
         lock = temp / "runtime.txt"
         with lock.open("w", encoding="utf-8") as handle:
             subprocess.run(

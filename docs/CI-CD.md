@@ -9,13 +9,15 @@
 | 功能分支、dev、main 或标签推送 | 无 CI、CD |
 | PR 创建、重开、更新或队列候选面向 dev | Windows 单元和组件 |
 | 同类候选面向 main | Windows 与 Linux 契约和集成，常规范围包含干净工具链安装 |
-| 正式发布授权 | main 手动调度，端到端和独立全量回归 |
+| 独立验收授权 | main 手动调度，端到端和独立全量回归 |
 
 两分支的 GitHub Actions 必需检查均为 `quality`。每个平台的两类结果独立计数，空套件、整类跳过、失败、取消、缺平台和过期结果都阻止合入。第二层不安装额外工具链。第三层常规集成在空目录核对 setup-uv 来源、uv 0.12.23、受管 CPython 3.12.14、实际基础解释器和锁定依赖，实跑 stdio。使用假配置，不请求供应商。远端生效情况另验。
 
-发布入口在 Windows 逐一从 v0.1.7、v0.1.8、v0.1.9、v0.1.10、v0.1.11 升级至指定提交声明的版本并回滚。模拟发行只用于隔离副本。发布作业只接收同批已验证的冻结产物，缺失或摘要不符立即停止。
+发布入口在 Windows 逐一从 v0.1.7、v0.1.8、v0.1.9、v0.1.10、v0.1.11、v0.1.12 升级至指定提交声明的版本并回滚。模拟发行只用于隔离副本。发布作业只接收同批已验证的冻结产物，缺失或摘要不符立即停止。
 
 ## 本地复现与结果
+
+第一层按差异选择相关用例。已有锁定环境可用 PowerShell 调用 `./scripts/ci/dev.ps1` 或 `./scripts/ci/main.ps1` 复现本层检查。每次用独立临时报告，按平台和类别扣除跳过项并列明原因。运行编号、尝试号或平台不匹配时停止。本地结果不授予合并资格。
 
 手册按六项操作核对内容，客户端配置分别解析 TOML、JSON 和 YAML。维护命令用 PowerShell。README 中的命令同样只解析语法，不执行示例。缺少有效验证器或无法识别示例时回到本层常规范围。
 
@@ -23,11 +25,17 @@
 
 锁定开发环境后运行 `uv run --no-sync python scripts/check.py`（默认 dev），或追加 `--level main`、`--level release`。本地 release 不创建标签或发布。开发层覆盖单元和组件，主分支层覆盖契约及隔离 stdio 集成。全量入口独立收集全部测试。CI 计划日志给出事件、基线、目标 SHA、PR 头、理由和链接，平台报告记录测试数、命令、退出码及耗时。空套件、全部跳过或检查取消都不能满足门禁。
 
-Windows 的 main 常规集成检查包含 `test_git_rollback_preserves_existing_data`，在临时 Git 仓库实际切回原提交并核对保留文件。该用例替代了包安装和协议探针，四个正式起点的完整升级回滚演练仍由发布层执行。
+Windows 的 main 常规集成检查包含 `test_git_rollback_preserves_existing_data`，在临时 Git 仓库实际切回原提交并核对保留文件。该用例替代了包安装和协议探针，六个正式起点的完整升级回滚演练仍由发布层执行。
 
 在上述命令后追加 `--scope docs` 可复验文档范围。仅候选对目标基线的完整非空差异限于根 README.md、MANUAL.md 且说明内容可验证时裁剪。删除、改名两端、可执行用途、混改及不明差异均按本层常规范围处理。保留手册和秘密检查。第二层验证路径、示例、命令语法与模板，第三层验证契约、相对链接及隔离入口的成功和拒绝路径。第四层忽略裁剪。
 
 ## 合并关系核对
+
+只授权发 PR 时停在报告当前检查结果。日常获准合并后默认停在 dev 只读复核，可积累多项功能。获准批量推进时按完整差异评审 dev → main。连续授权逐层核验，范围扩大时停止。普通合并仅允许 merge，零外部批准且不可绕过。规则导入、发布验收和发布写入均须有各自授权。
+
+普通 PR 的原运行 `head_branch` 须与该 PR 的 `head.ref` 一致，即使提交相同也不能借用其他分支的结果。进入 main 还须确认来自本仓库 dev。合并队列按队列引用和有序父链核对。候选摘要包含 `scope`。核对每个适用平台的 `Run selected PR tests`，常规 main 候选还须通过双平台干净安装。纯文档候选可以跳过该安装，仍须完成本层测试。
+
+合入前记录运行编号与尝试号，合入后在核验命令加 `--attempt <原尝试号>`。以合入前已完成的 quality 和实际双亲为准，禁止用事后重跑补证。
 
 放行前在维护副本执行 `python scripts/verify_release.py --branch main --before-merge --run <候选运行编号>`，目标为 dev 时改用 `--branch dev`。使用可读取该仓库 PR、引用和 Actions 产物的现有授权（脚本读取 `GH_TOKEN`）。核对输出的 PR 号或队列成员与本次操作相符。此命令只读当前基线、开放 PR 源头与合并候选，或队列组头与有序父链，并核实检查作业。无法确认时暂停合并，检查读取权限，按需刷新 PR 或重新入队。CI 的 `--confirm` 仅核对事件和检出。合入后改用下述 `--target`，后续分支前移不会推翻历史核验。
 
@@ -39,27 +47,63 @@ Windows 的 main 常规集成检查包含 `test_git_rollback_preserves_existing_
 
 ## 第四层与恢复
 
-只有新建发行的当前运行和当前尝试仍在执行时，才可在所有必需验证作业成功后先核对本批附件。原草稿续发、外部复核、安装、升级和手册回填均要求原发布尝试已成功。失败、取消或尚无最终结论时停止，后续重跑成功也不能替代原结论。
+维护者在 main 手动调度 `release.yml`。各动作均填写 `tag`、`target_sha`、`candidate_run_id`、`candidate_attempt`，分别取自目标版本、main 实际合并完整提交、合入前通过的第三层运行及其原尝试。目标仍须属于 main 历史，版本须与目标的项目及锁文件相符。不要将调度提交当成发布目标。
 
-首次取证使用当前验证尝试。草稿续发、正式附件复核、手册回填、首装和两种升级均按证据中各自的 `run_id` 和 `attempt` 查询原尝试及其作业。例如第 3 次已冻结，随后第 4 次重跑，仍只核实第 3 次。原作业缺失、失败或与提交、附件不符时停止，不借用第 4 次结果。格式 1 的字节规则与早期版本的例外范围不变。
+| action | 另填参数 | 结束位置 |
+| --- | --- | --- |
+| validate（默认） | 无 | 仅验收。保留摘要里的运行 ID、尝试号、冻结产物 ID 和清单摘要，无草稿或标签 |
+| draft | validation_run_id、validation_attempt | 取上一步验收原件，记录草稿 ID 后停止 |
+| publish | validation_run_id、validation_attempt | 无已有草稿时创建、核验并公开 |
+| resume | draft_id | 仅续发该草稿，验收编号留空，从证明读取 |
 
-仅在官方仓库的 main 手动运行 Release。提供 tag、target_sha（完整提交）与 candidate_run_id（第三层已合并 PR 或队列的运行编号），先确认环境 release 仅允许 main 且需要授权。`create_draft` 与 `publish` 互斥，默认都关闭，仅做只读验收。已获草稿授权时选 `create_draft`，已获公开授权时选 `publish`。首次验收必须通过 `release-quality` 才能进入受保护的写入作业。只读计划查版本、锁、历史、标签和 quality。validate 执行全套 Windows/Linux、依赖审计、覆盖率及 Windows 历史升级。Linux 构建一次，两平台按相同 artifact ID 下载校验、空缓存安装并从源码外探测。受保护作业仅运行调度提交的发布脚本，拥有 contents 写和 actions 读权限。
+例如先选 validate，待整个运行成功后复制其运行编号和尝试号。只需草稿时另获授权选 draft，稍后获准公开时选 resume。每次写入都需独立授权和受保护 release 环境人工批准，只有 publish 作业可写。不要同时填写草稿与验收编号。发布运行不会启动构建或验收。
 
-首装、两种升级和回填均按独立取得的目标标签及完整提交选择规则。版本按数字比较，缺证时停止，不降级尝试。可作为升级起点的版本仍须另列在 `KNOWN`。原记录回滚不依赖在线查询。
+双平台分别执行隔离 stdio 与模拟供应商任务，再独立发现全套测试。Windows 一次构建 wheel、源码包及适用的 Windows ZIP。两平台核验同一份附件清单，分别安装原 wheel 和源码包。Windows 安装作业再使用原 ZIP 验证六个 Git 起点和包实例的默认与显式覆盖升级及离线回滚。核对 `release-quality`、第三层和第四层原作业、版本、目标、文件集合、大小和 SHA-256。产物过期、来源不符或草稿不完整时停止，保留原件，另获授权才可重新验收。公开状态不明时先只读核实，禁止直接重试或覆盖。
 
-| 目标 | 所需发行依据 |
-| --- | --- |
-| v0.1.7、v0.1.8、v0.1.9 | 已登记的标签与完整提交配对、官方非草稿且非预发布的 Release、标签实际指向。无需新版附件或作业字段 |
-| v0.1.10 | 原格式 1，目标 main 推送的 quality、对应包清单的发布验证作业及原附件 |
-| v0.1.11 及后续版本 | 格式 2，第三层合并候选及实际合入关系、第四层各作业、同批包及摘要 |
+核对格式 3 时，展开原尝试的步骤。两平台须完成全量回归和端到端测试，Windows 还须完成历史升级与回滚。确认一次构建、双平台包摘要与安装验证、汇总摘要及最终门禁均成功。Linux 跳过 Windows 专用步骤符合预期。必需步骤缺失、重名、跳过、失败或取消时，即使作业显示成功也要停止。
 
-v0.1.10 的 release-evidence.json 格式 1 保存 repository、tag、version、target、artifact_id、packages、manifest_sha256、main 和 release。各次验证记录 workflow、event、run_id、attempt、sha、job_id、job。main 绑定目标，release 绑定流程定义，成功作业名为 “validate / verify 目标SHA 清单摘要”。包列表按名称升序，字段 name、size、sha256，键排序的紧凑 UTF-8 JSON 无末尾换行，取 SHA-256。证据自身由附件摘要独立核对。
+### Windows 附件边界与验证
 
-新版格式 2 保留顶层版本、完整目标、包清单和摘要。candidate 替换 main，保存计划与第三层实际作业。release 分开记录调度定义提交及针对目标的全量、构建、安装和汇总作业。按仓库、事件、工作流、运行、尝试及作业 ID 核实。发布前只要求对应的验收作业完成，运行结束后另核最终状态。验证附件自身摘要不加入包清单。
+首个 ZIP 的规划边界暂定 v0.1.13，冻结前核对并确认 `scripts/verify_release.py` 的 `WINDOWS_FROM`、标签、项目版本和锁。既有 v0.1.12 及以前不追要 ZIP。新集合只允许同版本 wheel、源码包和 `ecommerce-image-replicator-mcp-<版本>-windows.zip`，另在写发布时生成证明。重新运行、续发和发布均不重新封装。双平台安装作业重算摘要，Windows 安装作业必须实际完成历史迁移步骤。历史格式 1、2 沿用原作业布局。
 
-草稿续发只选 `publish`，不重复运行第四层，在受保护作业内核验原草稿的完整证据。使用相同三个参数，并在 draft_id 填入原草稿数字 ID（首次留空）。仅有推送权限的作业能[完整列出草稿](https://docs.github.com/en/rest/releases/releases#list-releases)，在受保护环境按 ID 再核对唯一草稿。获得公开授权后才选 publish。重读原验证尝试、草稿说明及同批冻结包，禁止重建或覆盖。冻结包过期或草稿不完整时暂停，保留原件并核对冲突，另经授权从已确认目标重新构建并重验第四层。公开状态不明时先只读查标签、Release 和全部附件，禁止直接重试。已公开内容只允许后续修正版处理。公开后复核非草稿、非预发布、目标、附件和最终运行状态，记录续发运行与原验证运行。
+构建机按 `scripts/windows_bundle.py` 固定来源和 SHA-256 获取 Windows x64 组件。保留 PowerShell 7.7.1 许可和第三方声明、MinGit 2.56.1.2 许可、独立 CPython 3.12.14 许可、uv 0.12.23 的 MIT 和 Apache 许可。维护逻辑只用标准库。冻结前核对组件许可、对应源代码供应义务、支持期、恢复联系人、渠道签名与执行策略。需要签名时先签再封装和计算摘要，未获准时暂停该渠道。工具目录从全新临时目录按清单生成，不打入工作区或外部证明。历史演练的模拟证明只写入临时下载副本。包起点首次采用同批包演练，后续跨版本需提供上一版独立记录和安装材料。
 
-公开后优先单独回填手册。只有两个 PR 的差异都局限于已核验的手册发布事实时才按单手册路径处理。涉及操作变化、模板迁移或其他文件时按实际范围复验。候选阶段保留上一正式版入口，发布记录和 README 另行更新。回填不再发布。
+### 固定版本成员记录（候选流程）
+
+下列步骤用于隔离演练，现行正式版继续使用 [成员手册](../MANUAL.md)。维护者从独立可信渠道交付经核实的 `scripts/start_windows.ps1` 和记录。成员把指定标签的三个附件和 `release-evidence.json` 保存在同一个下载目录，记录放在其外。先核对脚本来源、摘要、来源标记和组织策略。若组织要求签名，按组件相对路径通过 `-Publishers` 提供获准的证书指纹表。被拦截、签名或发布者不符时不要执行包内程序，不解除阻止、不导入证书，联系维护者取得获准材料。
+
+第四层 Windows 迁移验证先跑 v0.1.12，再跑 v0.1.7 至 v0.1.11 和包实例，每项覆盖默认及显式覆盖。先准备锁定依赖缓存，再在离线模式下由包外入口执行维护。逐项检查报告中的 `observations`，Git 起点覆盖诊断、升级和回滚，包实例还覆盖首装与卸载。拒绝代理只统计使用该代理的进程，记录失败尝试。缺少观测时不能填零，断网回滚不得访问外部服务。
+
+在普通 Windows x64 账号下，维护者先准备运行依赖来源或已验证的专用缓存。首装使用空目录，工具路径与安装、业务、下载、备份路径分开。工具按版本保留，应用虚拟环境引用其中的解释器。先从可信记录独立核对版本和完整提交。以下每次只选一项操作，示例变量需替换为已确认的路径。
+
+```powershell
+$launcher = 'D:\Trusted\start_windows.ps1'
+$pins = 'D:\Trusted\release.json'
+$files = 'D:\Downloads\fixed-release'
+$tools = 'D:\Tools\fixed-release'
+$app = 'D:\Apps\EIR'
+$trusted = Get-Content -LiteralPath $pins -Raw | ConvertFrom-Json
+$verified = @{ Pins = $pins; Files = $files; Tools = $tools }
+```
+
+- 首装运行 `& $launcher @verified -Action install -ProjectDir $app -Tag $trusted.tag -ExpectedCommit $trusted.target`。出现 `INSTALL_OK` 再连接 Host。既有 Git Host 入口在旧安装仍适用，包实例可直接使用返回的 `entry`，即安装目录下的 `.venv\Scripts\python.exe`，参数为 `-I -B -m image_replicator --project-root <安装目录>`。手动合并该项，保留已有工作区及代理参数。
+- 诊断运行 `& $launcher @verified -Action diagnose -ProjectDir $app`。只读核对版本、依赖和协议，不测试付费接口。缺失安装或依赖先核实路径和材料。
+- 升级前停掉所有关联 Host 及共享状态的写入者，确认在途任务已停止。指定根外备份和全部实际业务目录。运行 `& $launcher @verified -Action upgrade -ProjectDir $app -BackupRoot $backup -Workspace $workspace -StateDir $state -Tag $trusted.tag -ExpectedCommit $trusted.target`。单目录传字符串，多目录分别用 PowerShell 数组传入，如 `-Workspace @($work1, $work2) -StateDir @($state1, $state2)`，不要拼接路径，无业务目录才用 `-NoWorkspace`。原包与目标版本不同时在 `$verified` 中补入 `PreviousPins`，指向原版独立可信记录。默认保护本地修改，仅明确要求覆盖非敏感 Git 跟踪改动时追加 `-Overwrite`。包内容异常、未受管冲突或备份失败均停止。
+- 保存成功输出的 `record`。中断时先核对本次备份 ID 和记录，禁止自动续跑。回滚运行 `& $launcher @verified -Action rollback -ProjectDir $app -Record $record`。保留同一批工具和原版材料。旧记录须用创建它的旧工具。原有配置或数据根缺失时先保持停服，核实并补齐后沿用同一记录。材料不足保持停服，不联网补齐、不覆盖新增业务数据。仅退出码零且返回对应的 `UPGRADE_OK` 或 `ROLLBACK_OK` 后重启，复核工具、输入契约和原任务只读查询，不重提任务。
+- 卸载前停服，运行 `& $launcher @verified -Action uninstall -ProjectDir $app`。仅清除已核对归属的程序和实例环境，保留私有配置、业务目录和恢复材料，另行处理 Host 注册。
+- 非零退出按首次 `stage` 和 `recovery` 操作，不清理原安装。试装清理警告仅针对列出的临时目录，解除占用后再处理。
+
+
+维护者在正式公开且首次发布运行成功后运行 `python scripts/export_record.py <标签> <完整提交>`，仅在退出码为零时将标准输出的 JSON 通过独立受控渠道交付。记录包含仓库、平台、正式时间、标签、目标、格式、原尝试、首次写入标识、证明摘要、附件清单与适用的引导摘要。用 export_record 的模拟发布测试核对各字段。格式 0 沿用既有登记配对，格式 1、2 仅核实原字段，格式 3 复核原候选、验收及首次写入。历史证明不补发。
+
+记录未就绪时等待或联系维护者。由可信部署入口在包外固定记录路径 `REPLICATOR_RELEASE_RECORD` 和单独的附件目录 `REPLICATOR_RELEASE_FILES`，先核验固定附件和入口再启动。禁止从下载包或同目录摘要取得信任。成员端只读本地证明，不能因为限流而转查 GitHub API。此流程尚待最终 Windows 包及真实公开入口验收。
+
+### 历史与恢复
+
+- v0.1.7–v0.1.9 仅接受既有固定版本和提交配对。v0.1.10 读取格式 1 的 main push，v0.1.11–v0.1.12 读取格式 2 的合入候选。保留原作业、字段与尝试语义。
+- 此后采用格式 3。`release-evidence.json` 的 candidate 和 release 分别指向第三层与第四层原尝试，publication 指首次写入。续发不改附件。未知或混用格式停止，不降级。回退工作流时保留格式 3 读取能力，暂停不兼容写入。
+- 核对 `publication.run_id` 与 `attempt` 对应的本仓库 main 手动 `release.yml` 原尝试。首次写入作业名为 `publish <标签> <目标提交> <验收运行编号>-<验收尝试号>`。只有首次写入作业自身可在执行中立即回读。续发和外部核验须等原运行及该作业成功。记录缺失或不符时保留草稿并停止，后续重跑成功不能替代原尝试。
+- 公开后复核正式 Release 状态、标签指向、实际作业及附件，通过匿名下载补验固定版本入口和本地核验。正式附件可独立于临时构建包读取。复用同批有效安装、升级和回滚证据。入口失败时暂停推荐升级，说明处置方式。核对后回填手册和发行记录，回填不触发发布。
 
 ## 历史记录 · main验收、产物复用与分支同步实测
 

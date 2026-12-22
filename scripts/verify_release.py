@@ -54,8 +54,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def oid(value, size):
+    return (
+        size in (40, 64)
+        and len(value) == size
+        and re.fullmatch("[0-9a-f]+", value)
+        and int(value, 16) != 0
+    )
+
+
 def identity(tag, sha):
-    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and re.fullmatch("[a-f0-9]{40}", sha))
+    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and oid(sha, len(sha)))
 
 
 def evidence_format(tag, sha):
@@ -66,12 +75,30 @@ def evidence_format(tag, sha):
         require(HISTORY[tag[1:]] == sha)
         return 0
     require(version >= (0, 1, 10))
-    return 1 if version == (0, 1, 10) else 2
+    if version <= (0, 1, 12):
+        require(len(sha) == 40)
+        return 1 if version == (0, 1, 10) else 2
+    return 3
+
+
+# Proposed first Windows release. Confirm before freezing the first candidate.
+WINDOWS_FROM = (0, 1, 13)
+
+
+def windows_name(tag):
+    return f"{PACKAGE}-{tag[1:]}-windows.zip"
+
+
+def windows_required(tag):
+    return tuple(map(int, tag[1:].split("."))) >= WINDOWS_FROM
 
 
 def packages(tag, files):
     prefix = PACKAGE.replace("-", "_") + "-" + tag[1:]
-    require(set(files) == {prefix + ".tar.gz", prefix + "-py3-none-any.whl"})
+    expected = {prefix + ".tar.gz", prefix + "-py3-none-any.whl"}
+    if windows_required(tag):
+        expected.add(windows_name(tag))
+    require(set(files) == expected)
     require(all(files.values()))
     return [dict(name=k, size=len(v), sha256=digest(v)) for k, v in sorted(files.items())]
 
@@ -80,7 +107,7 @@ def local(directory):
     return {
         p.name: p.read_bytes()
         for p in Path(directory).iterdir()
-        if p.name.endswith((".whl", ".tar.gz"))
+        if p.name.endswith((".whl", ".tar.gz", ".zip"))
     }
 
 
@@ -93,7 +120,7 @@ def frozen(tag, artifact, run, attempt):
         and meta["name"] == f"packages-{attempt}"
     )
     with zipfile.ZipFile(io.BytesIO(request(f"actions/artifacts/{int(artifact)}/zip", True))) as z:
-        require(len(z.namelist()) == 2)
+        require(len(z.namelist()) == len(set(z.namelist())))
         files = {n: z.read(n) for n in z.namelist()}
     packages(tag, files)
     return files
@@ -112,8 +139,9 @@ def jobs_for(run_id, attempt):
         page += 1
 
 
-def checked_jobs(run, names):
-    jobs = jobs_for(run["id"], run["run_attempt"])
+def checked_jobs(run, names, jobs=None, *, steps=None):
+    if jobs is None:
+        jobs = jobs_for(run["id"], run["run_attempt"])
     results = {}
     for name in names:
         matches = [j for j in jobs if j["name"] == name]
@@ -125,6 +153,9 @@ def checked_jobs(run, names):
             and job["head_sha"] == run["head_sha"]
             and job.get("run_attempt", run["run_attempt"]) == run["run_attempt"]
         )
+        for required in (steps or {}).get(name, ()):
+            matches = [s for s in job.get("steps", []) if s.get("name") == required]
+            require(len(matches) == 1 and matches[0].get("conclusion") == "success")
         results[name] = job["id"]
     require(len(set(results.values())) == len(names))
     return results
@@ -141,7 +172,7 @@ def _run(run_id: int, attempt: int | None = None) -> dict:
     return run
 
 
-def attestation(run_id, sha, summary=None, *, full=False, attempt=None, publishing=None):
+def attestation(run_id, sha, summary=None, *, full=False, attempt=None, independent=False):
     run = _run(run_id, attempt)
     main = summary is None
     workflow = ".github/workflows/" + ("ci.yml" if main else "release.yml")
@@ -154,15 +185,7 @@ def attestation(run_id, sha, summary=None, *, full=False, attempt=None, publishi
         and run["event"] == event
         and run["head_branch"] == "main"
         and run["head_sha"] == sha
-        and (
-            run["conclusion"] == "success"
-            or (
-                not main
-                and publishing == (run["id"], attempt)
-                and run.get("status") == "in_progress"
-                and run["conclusion"] is None
-            )
-        )
+        and run["conclusion"] == "success"
     )
     name = "quality" if main else "validate / " + summary
     names = [name]
@@ -172,7 +195,22 @@ def attestation(run_id, sha, summary=None, *, full=False, attempt=None, publishi
             for group in ("full", "install")
             for platform in ("windows", "ubuntu")
         ]
-    jobs = checked_jobs(run, names)
+    steps = {}
+    if independent:
+        names.append("release-quality")
+        steps[name] = ["Verify frozen packages"]
+        steps["release-quality"] = ["Require the verified frozen artifact"]
+        steps["validate / build"] = ["Build once"]
+        for platform in ("windows", "ubuntu"):
+            steps[f"validate / full ({platform}-latest)"] = ["Run preflight and full regression"]
+            steps[f"validate / install ({platform}-latest)"] = [
+                "Verify frozen packages",
+                "Test both frozen packages end to end",
+            ]
+        steps["validate / install (windows-latest)"].append(
+            "Verify historical upgrades and rollbacks"
+        )
+    jobs = checked_jobs(run, names, steps=steps)
     return dict(
         workflow=workflow,
         event=event,
@@ -203,12 +241,24 @@ def read_plan(run):
         return json.loads(z.read("candidate.json"))
 
 
-def verify_merge(plan, target, *, pending=False):
+def valid_source(pr, branch, run):
+    if run is not None:
+        source = run.get("head_branch")
+        require(isinstance(source, str) and source and source == pr["head"].get("ref"))
+    return branch != "main" or (
+        pr["head"]["ref"] == "dev" and (pr["head"].get("repo") or {}).get("full_name") == REPO
+    )
+
+
+def verify_merge(plan, target, *, pending=False, checked_at=None, run=None):
     branch, base, sources = plan["branch"], plan["base"], plan["sources"]
     require(
         branch in ("main", "dev")
         and sources
-        and all(re.fullmatch("[0-9a-f]{40}", s) for s in [target, base, plan["head"], *sources])
+        and all(
+            oid(s, len(target))
+            for s in [target, base, plan["head"], plan["inputs"]["tree"], *sources]
+        )
     )
     single = plan["event"] == "pull_request"
     if single:
@@ -243,9 +293,10 @@ def verify_merge(plan, target, *, pending=False):
             pr = matches[0]
         require(
             pr["merge_commit_sha"] == current
+            and (checked_at is None or checked_at <= pr["merged_at"])
             and pr["base"]["ref"] == branch
             and pr["head"]["sha"] == source
-            and (branch != "main" or pr["head"]["ref"] == "dev")
+            and valid_source(pr, branch, run if single else None)
         )
         current = parents[0]
     require(current == base)
@@ -265,7 +316,7 @@ def verify_current(plan: dict, run: dict) -> None:
             and pr["base"]["ref"] == branch
             and pr["base"]["sha"] == plan["base"]
             and pr["head"]["sha"] == plan["sources"][0]
-            and (branch != "main" or pr["head"]["ref"] == "dev")
+            and valid_source(pr, branch, run)
             and pr["merge_commit_sha"] == plan["head"]
         )
     else:
@@ -274,7 +325,9 @@ def verify_current(plan: dict, run: dict) -> None:
     verify_merge(plan, plan["head"], pending=True)
 
 
-def verify_candidate(run_id, target, plan=None, branch="main", *, before_merge=False, attempt=None):
+def verify_candidate(
+    run_id, target, plan=None, branch="main", *, before_merge=False, attempt=None, legacy=False
+):
     run = _run(run_id, attempt)
     require(
         run["id"] == int(run_id)
@@ -290,16 +343,27 @@ def verify_candidate(run_id, target, plan=None, branch="main", *, before_merge=F
         require(run["head_sha"] in (plan["sources"][0], plan["head"]))
     else:
         require(run["head_sha"] == plan["head"])
-    if not before_merge:
-        verify_merge(plan, target)
+    original = jobs_for(run["id"], run["run_attempt"])
     checksum = digest(canonical(plan))
     platforms = ["windows", "ubuntu"] if branch == "main" else ["windows"]
-    jobs = checked_jobs(
-        run, ["plan", "quality", *[f"checks {p}-latest {checksum}" for p in platforms]]
-    )
+    checks = [f"checks {p}-latest {checksum}" for p in platforms]
+    steps = {}
+    if not legacy:
+        require(plan.get("scope") in ("regular", "docs"))
+        steps["quality"] = ["Require actual successful checks"]
+        required = ["Run selected PR tests"]
+        if branch == "main" and plan["scope"] == "regular":
+            required.append("Verify clean managed installation (main integration)")
+        steps.update(dict.fromkeys(checks, required))
+    jobs = checked_jobs(run, ["plan", "quality", *checks], original, steps=steps)
     if before_merge:
         require(target is None)
+        require(attempt is None or _run(run_id)["run_attempt"] == attempt)
         verify_current(plan, run)
+    else:
+        completed = next(j.get("completed_at") for j in original if j["name"] == "quality")
+        require(bool(completed))
+        verify_merge(plan, target, checked_at=completed, run=None if legacy else run)
     return dict(
         plan=plan,
         jobs=jobs,
@@ -312,11 +376,11 @@ def verify_candidate(run_id, target, plan=None, branch="main", *, before_merge=F
     )
 
 
-def candidate_evidence(candidate, sha):
+def candidate_evidence(candidate, sha, *, legacy):
     require(isinstance(candidate, dict) and "plan" in candidate and "jobs" in candidate)
     require(candidate["event"] in ("pull_request", "merge_group"))
     return verify_candidate(
-        candidate["run_id"], sha, candidate["plan"], attempt=candidate["attempt"]
+        candidate["run_id"], sha, candidate["plan"], attempt=candidate["attempt"], legacy=legacy
     )
 
 
@@ -324,6 +388,38 @@ def verification_jobs(info):
     if info["format"] == 0:
         return ()
     return info["main" if info["format"] == 1 else "candidate"], info["release"]
+
+
+def verify_publication(publication, tag, sha, validation, number, writer):
+    """Only the creating job may read back its own still-running attempt."""
+    run_id, attempt = publication["run_id"], publication["attempt"]
+    run = _run(run_id, attempt)
+    require(
+        run["id"] == run_id
+        and run["repository"]["full_name"] == REPO
+        and run["path"] == ".github/workflows/release.yml"
+        and run["event"] == "workflow_dispatch"
+        and run["head_branch"] == "main"
+        and oid(run["head_sha"], len(sha))
+    )
+    name = f"publish {tag} {sha} {validation}-{number}"
+    jobs = jobs_for(run_id, attempt)
+    if writer is None:
+        require(run["conclusion"] == "success")
+        checked_jobs(run, [name], jobs)
+        return
+    require(writer == (run_id, attempt, run["head_sha"]))
+    matches = [job for job in jobs if job["name"] == name]
+    require(len(matches) == 1)
+    job = matches[0]
+    require(
+        job["run_id"] == run_id
+        and job.get("run_attempt", attempt) == attempt
+        and job["head_sha"] == run["head_sha"]
+        and all(
+            item["status"] == "in_progress" and item["conclusion"] is None for item in (run, job)
+        )
+    )
 
 
 def evidence(
@@ -337,13 +433,26 @@ def evidence(
     *,
     main_attempt=None,
     release_attempt=None,
-    publishing=None,
+    publication=None,
+    writer=None,
 ):
     kind = evidence_format(tag, sha)
-    require(kind in (1, 2))
+    require(kind in (1, 2, 3) and len(sha) == len(definition))
     identity(tag, definition)
     items = packages(tag, files)
     checksum = digest(canonical(items))
+    summary = f"verify {sha} {checksum}"
+    if kind == 3:
+        require(isinstance(publication, dict) and set(publication) == {"run_id", "attempt"})
+        require(
+            all(type(x) is int and x > 0 for x in publication.values())
+            and publication["run_id"] != int(release)
+        )
+        require(release_attempt is not None and int(artifact) > 0)
+        verify_publication(publication, tag, sha, release, release_attempt, writer)
+        summary += f" {main['run_id']}-{main['attempt']} {artifact}"
+    else:
+        require(publication is None)
     return dict(
         format=kind,
         repository=REPO,
@@ -356,20 +465,43 @@ def evidence(
         **(
             {"main": attestation(main, sha, attempt=main_attempt)}
             if kind == 1
-            else {"candidate": candidate_evidence(main, sha)}
+            else {"candidate": candidate_evidence(main, sha, legacy=kind == 2)}
         ),
+        **({"publication": publication} if kind == 3 else {}),
         release=attestation(
             release,
             definition,
-            f"verify {sha} {checksum}",
-            full=kind == 2,
+            summary,
+            full=kind >= 2,
             attempt=release_attempt,
-            publishing=publishing,
+            independent=kind == 3,
         ),
     )
 
 
-def verify_assets(record, tag, sha, draft=False, *, publishing=None):
+def local_evidence(tag, sha, files, raw):
+    """Check bytes and version boundaries. Caller authenticates the record separately."""
+    kind = evidence_format(tag, sha)
+    info = json.loads(raw)
+    require(kind in (1, 2, 3) and raw == canonical(info) and info["format"] == kind)
+    require(
+        info["repository"] == REPO
+        and info["tag"] == tag
+        and info["target"] == sha
+        and info["version"] == tag[1:]
+    )
+    require(
+        ("main" in info) == (kind == 1)
+        and ("candidate" in info) == (kind >= 2)
+        and ("publication" in info) == (kind == 3)
+        and "release" in info
+    )
+    items = packages(tag, files)
+    require(info["packages"] == items and info["manifest_sha256"] == digest(canonical(items)))
+    return info
+
+
+def verify_assets(record, tag, sha, draft=False, *, writer=None):
     identity(tag, sha)
     require(
         record["tag_name"] == tag and record["draft"] is draft and record["prerelease"] is False
@@ -389,12 +521,9 @@ def verify_assets(record, tag, sha, draft=False, *, publishing=None):
         )
         files[name] = data
     raw = files.pop(EVIDENCE)
-    info = json.loads(raw)
-    kind = evidence_format(tag, sha)
-    require(kind in (1, 2) and raw == canonical(info) and info.get("format") == kind)
+    info = local_evidence(tag, sha, files, raw)
+    kind = info["format"]
     group = "main" if kind == 1 else "candidate"
-    require(group in info and ("main" if kind == 2 else "candidate") not in info)
-    require(info.get("target") == sha and info.get("tag") == tag and "release" in info)
     expected = evidence(
         tag,
         sha,
@@ -405,10 +534,73 @@ def verify_assets(record, tag, sha, draft=False, *, publishing=None):
         info["artifact_id"],
         main_attempt=info[group]["attempt"],
         release_attempt=info["release"]["attempt"],
-        publishing=publishing,
+        publication=info.get("publication"),
+        writer=writer,
     )
     require(canonical(expected) == canonical(info))
     return info, files
+
+
+def bootstrap_hash(files):
+    archives = [data for name, data in files.items() if name.endswith("-windows.zip")]
+    if not archives:
+        return None
+    require(len(archives) == 1)
+    with zipfile.ZipFile(io.BytesIO(archives[0])) as archive:
+        return digest(archive.read("scripts/maintenance-entry.ps1"))
+
+
+def managed(files):
+    archives = [data for name, data in files.items() if name.endswith("-windows.zip")]
+    if not archives:
+        return {}
+    with zipfile.ZipFile(io.BytesIO(archives[0])) as archive:
+        (wheel,) = [name for name in files if name.endswith(".whl")]
+        require(archive.read(wheel) == files[wheel])
+        return {
+            name: digest(archive.read(name))
+            for name in ("pyproject.toml", "uv.lock", "runtime.txt", wheel)
+        }
+
+
+def member_record(info, published, bootstrap=None, application=None):
+    """Reproduce the external pins from the exact release evidence."""
+    require(published)
+    return dict(
+        **({"managed": application} if application else {}),
+        repository=REPO,
+        platform="windows-x86_64",
+        tag=info["tag"],
+        target=info["target"],
+        published=published,
+        format=info["format"],
+        bootstrap_sha256=bootstrap,
+        evidence_sha256=digest(canonical(info)),
+        packages=info["packages"],
+        attempts=[(j["run_id"], j["attempt"]) for j in verification_jobs(info)],
+        publication=info.get("publication"),
+    )
+
+
+def verify_local(tag, sha, pins, directory):
+    """The operator supplies the trusted record separately from the downloads."""
+    require(pins.resolve().parent != directory.resolve())
+    trusted = json.loads(pins.read_bytes())
+    raw = (directory / EVIDENCE).read_bytes()
+    require(trusted["evidence_sha256"] == digest(raw))
+    files = local(directory)
+    info = local_evidence(tag, sha, files, raw)
+    expected = member_record(info, trusted["published"], bootstrap_hash(files), managed(files))
+    require(canonical(trusted) == canonical(expected))
+    return info
+
+
+def export_record(tag, sha):
+    record = request("releases/tags/" + tag)
+    info, files = verify_assets(record, tag, sha)
+    return canonical(
+        member_record(info, record["published_at"], bootstrap_hash(files), managed(files))
+    )
 
 
 def official(tag, sha):
@@ -432,11 +624,16 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--target")
     mode.add_argument("--before-merge", action="store_true")
+    parser.add_argument("--attempt", type=int)
     parser.add_argument("--run", type=int, required=True)
     args = parser.parse_args()
     try:
         result = verify_candidate(
-            args.run, args.target, branch=args.branch, before_merge=args.before_merge
+            args.run,
+            args.target,
+            branch=args.branch,
+            before_merge=args.before_merge,
+            attempt=args.attempt,
         )
     except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile):
         if args.before_merge:

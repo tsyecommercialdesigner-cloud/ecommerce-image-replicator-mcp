@@ -1,6 +1,7 @@
 """Only the protected release job can write. Never run a downloaded package here."""
 
 import os
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -13,13 +14,15 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode().strip()
 
 
-def preflight(tag, sha, main):
-    vr.require(vr.evidence_format(tag, sha) == 2)
+def preflight(tag, sha, main, attempt):
+    vr.require(vr.evidence_format(tag, sha) == 3)
     vr.require(
         os.environ["GITHUB_REPOSITORY"] == vr.REPO
         and os.environ["GITHUB_REF"] == "refs/heads/main"
         and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
     )
+    size = {"sha1": 40, "sha256": 64}.get(git("rev-parse", "--show-object-format=storage"))
+    vr.require(vr.oid(sha, size) and vr.oid(os.environ["GITHUB_SHA"], size))
     git("merge-base", "--is-ancestor", sha, "HEAD")
     project = tomllib.loads(git("show", sha + ":pyproject.toml"))["project"]
     lock = tomllib.loads(git("show", sha + ":uv.lock"))
@@ -29,7 +32,7 @@ def preflight(tag, sha, main):
         and [p["version"] for p in lock["package"] if p["name"] == vr.PACKAGE] == [tag[1:]]
     )
     if not os.getenv("DRAFT_ID"):
-        vr.verify_candidate(main, sha)
+        vr.verify_candidate(main, sha, attempt=attempt)
     # On resume the protected job verifies the original plan from the draft.
     existing = vr.request("git/ref/tags/" + tag, missing=True)
     if existing:
@@ -60,11 +63,13 @@ def find_draft(tag):
 
 def publish(tag, sha, main, record, public):
     notes = f"Validated {tag} from {sha}. See release-evidence.json."
-    # Only a newly created release can be checked inside its own unfinished run.
-    publishing = None
+    attempt = int(os.environ["CANDIDATE_ATTEMPT"])
+    writer = None
     if record:
         info, files = vr.verify_assets(record, tag, sha, True)
-        vr.require(info["candidate"]["run_id"] == int(main))
+        vr.require(
+            info["candidate"]["run_id"] == int(main) and info["candidate"]["attempt"] == attempt
+        )
         vr.require(
             files
             == vr.frozen(
@@ -73,19 +78,30 @@ def publish(tag, sha, main, record, public):
         )
     else:
         env = os.environ
-        publishing = (int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"]))
-        files = vr.frozen(tag, env["ARTIFACT"], env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"])
+        run_id, number = int(env["VALIDATION_RUN"]), int(env["VALIDATION_ATTEMPT"])
+        candidate = vr.verify_candidate(main, sha, attempt=attempt)
+        run = vr._run(run_id, number)
+        vr.require(run["id"] == run_id and run["conclusion"] == "success")
+        pattern = rf"validate / verify {sha} [0-9a-f]{{64}} {main}-{attempt} ([1-9][0-9]*)"
+        matches = [
+            m[1] for job in vr.jobs_for(run_id, number) if (m := re.fullmatch(pattern, job["name"]))
+        ]
+        vr.require(len(matches) == 1)
+        artifact = int(matches[0])
+        files = vr.frozen(tag, artifact, run_id, number)
+        writer = (int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"]), env["GITHUB_SHA"])
         info = vr.evidence(
             tag,
             sha,
             files,
-            vr.verify_candidate(main, sha),
-            env["GITHUB_RUN_ID"],
-            env["GITHUB_SHA"],
-            env["ARTIFACT"],
-            publishing=publishing,
+            candidate,
+            run_id,
+            run["head_sha"],
+            artifact,
+            release_attempt=number,
+            publication=dict(run_id=writer[0], attempt=writer[1]),
+            writer=writer,
         )
-        vr.require(info["release"]["attempt"] == int(env["GITHUB_RUN_ATTEMPT"]))
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
             for name, data in (files | {vr.EVIDENCE: vr.canonical(info)}).items():
@@ -96,11 +112,11 @@ def publish(tag, sha, main, record, public):
         record = find_draft(tag)
         vr.require(record)
     vr.require(record["body"] == notes and record["name"] == tag)
-    vr.require(vr.verify_assets(record, tag, sha, True, publishing=publishing) == (info, files))
+    vr.require(vr.verify_assets(record, tag, sha, True, writer=writer) == (info, files))
     if public:
         gh("edit", tag, "--draft=false")
         vr.require(
-            vr.verify_assets(vr.request("releases/tags/" + tag), tag, sha, publishing=publishing)
+            vr.verify_assets(vr.request("releases/tags/" + tag), tag, sha, writer=writer)
             == (info, files)
         )
     print(
@@ -114,18 +130,25 @@ def publish(tag, sha, main, record, public):
 
 def main():
     e = os.environ
+    action = e.get("ACTION")
+    vr.require(action in ("validate", "draft", "publish", "resume"))
+    for key, needed in (
+        ("CANDIDATE_RUN", True),
+        ("CANDIDATE_ATTEMPT", True),
+        ("DRAFT_ID", action == "resume"),
+        ("VALIDATION_RUN", action in ("draft", "publish")),
+        ("VALIDATION_ATTEMPT", action in ("draft", "publish")),
+    ):
+        value = e.get(key, "")
+        vr.require(re.fullmatch("[1-9][0-9]*", value) if needed else not value)
     args = (e["TAG"], e["TARGET"], e["CANDIDATE_RUN"])
-    preflight(*args)
-    draft_id = e.get("DRAFT_ID", "")
-    vr.require(not draft_id or int(draft_id) > 0)
+    preflight(*args, int(e["CANDIDATE_ATTEMPT"]))
     if e["PHASE"] == "plan":
-        with open(e["GITHUB_OUTPUT"], "a") as f:
-            print("resume=" + str(bool(draft_id)).lower(), file=f)
-    else:
-        record = find_draft(args[0])
-        vr.require((str(record["id"]) if record else "") == draft_id)
-        vr.require(e["PHASE"] == "publish" and str(bool(record)).lower() == e["RESUME"])
-        publish(*args, record, e["PUBLIC"] == "true")
+        return
+    vr.require(e["PHASE"] == "publish" and action != "validate")
+    record = find_draft(args[0])
+    vr.require((str(record["id"]) if record else "") == e.get("DRAFT_ID", ""))
+    publish(*args, record, action in ("publish", "resume"))
 
 
 if __name__ == "__main__":
