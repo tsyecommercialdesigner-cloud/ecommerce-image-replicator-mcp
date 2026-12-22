@@ -25,7 +25,17 @@ try {
         'full' {
             uv run --no-sync python scripts/check.py --level e2e
             uv run --no-sync python scripts/check.py --level release
-            uv run --no-sync pip-audit
+            $auditOptions = @()
+            if ($env:TAG -ceq 'v0.1.13') {
+                $pillow = uv run --no-sync python -c "from importlib.metadata import version; print(version('pillow'))"
+                if ($pillow -ceq '13.0.0') {
+                    $auditOptions = @('--ignore-vuln', 'CVE-2026-137940')
+                    $note = 'v0.1.13 only · Pillow 13.0.0 · CVE-2026-137940 accepted for unused ImageMath integer division/modulo. See GHSA-rr9w-vmjp-9cg9.'
+                    Write-Warning $note
+                    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $note
+                }
+            }
+            uv run --no-sync pip-audit @auditOptions
         }
         'build' {
             if (Test-Path -LiteralPath dist) { throw '构建目录必须为全新目录。' }
