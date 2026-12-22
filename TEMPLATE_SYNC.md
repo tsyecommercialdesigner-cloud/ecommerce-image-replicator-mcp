@@ -89,8 +89,12 @@ if ($LASTEXITCODE -ne 0) { throw '无法取得模板差异' }
 | 默认归属 | 路径与处理 |
 |---|---|
 | A 公共文件 | `openspec/specs/` 中模板原有的 `engineering-practices`、`git-collaboration`、`manual-writing`、`skill-writing`、`python-practices`、`typescript-practices` 六类规范，模板提供的 `scripts/hooks/` 文件及本指南。项目未改且风险低的文件可按授权采用新版，有定制时做三方合并。脚本和依赖先审阅再启用 |
-| B 混合配置 | `PROJECT_SETUP.md`、`AGENTS.md`、`CLAUDE.md`、`.gitignore`、`.codex/hooks.json`、`.claude/settings.json`、`.github/workflows/`、`.github/rulesets/`、`scripts/ci/` 中的模板文件。逐项迁移公共变更，保留项目目标、真实命令、测试、权限、额外规则及自定义逻辑 |
+| B 混合配置 | `PROJECT_SETUP.md`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.gitignore`、`.codex/hooks.json`、`.claude/settings.json`、`.agents/hooks.json`、`.github/workflows/`、`.github/rulesets/`、`scripts/ci/` 中的模板文件。逐项迁移公共变更，保留项目目标、真实命令、测试、权限、额外规则及自定义逻辑 |
 | C 项目专属 | 服务实现、协议契约、内置 Skills 与运行状态、业务代码、测试、项目文档、`README.md`、`MANUAL.md`、`CHANGELOG.md`、业务规范、`openspec/changes/`、项目独有配置、依赖清单与锁文件、凭据及本地数据。同步不改写，必要适配另行评审 |
+
+同步 Agy 写入 Hook 时，按名称、事件、匹配器和命令三方合并 `writing-guards`，保留已有权限、启用状态和其他处理器。与两份脚本及依赖配套审阅，重名冲突先确认。保留 `PreToolUse` 辅助提醒和 `PostToolUse` 写后复核，不把写入脚本挂到 `SessionStart` 或 `PreInvocation`。CLI 用 `/hooks` 查注册。按实际宿主隔离验证写后提示、纠正后的显式复验和原工具结果保留，避免重复执行。
+
+首次引入 `GEMINI.md` 时先比对项目已有的同名入口和 `.agents/` 下的规则。保留定制，合并重复约定，冲突先确认。不得整目录覆盖。使用 Agy CLI 时按[工作区规则](PROJECT_SETUP.md#agy-cli-工作区规则)复核。
 
 `.template.json` 仅按本指南更新，禁止用模板中的空值替换项目基线。类别按文件来源判断，不能把整个目录当成可覆盖范围。未归类路径和项目自行新增的文件默认保护，不读取或上传秘密。下面的处理只适用于已选中的 A、B 文件。先检查新增、删除、改名和类型变化，普通内容更新再按三方状态判断。
 
@@ -105,6 +109,8 @@ if ($LASTEXITCODE -ne 0) { throw '无法取得模板差异' }
 
 普通文本可在临时目录对三份副本运行 `git merge-file --diff3 local-copy base-copy remote-copy`。它会改写第一个副本，禁止直接传入项目原件。非零退出或残留冲突标记时停止该项写回。不得整份选用某一方来掩盖冲突。
 
+本项目保留 pr.ps1、validate.yml 及跨运行冻结原件核验，部分同步维持 `revision: null`。
+
 公共规范、工作流和 CI 脚本须长期兼容 SHA-1 与 SHA-256。更新提交校验时，核实两种格式的正反例，保留 `scripts/ci/` 中实际的测试及构建命令，不恢复 `*_NOT_CONFIGURED`。Hooks 按事件、匹配条件和命令检查重复项。工作流保留 `quality`、触发边界和最小权限。规范和配套脚本必须兼容，无法同时采用时列入待办。
 
 同步 `.github/rulesets/` 只更新项目文件，不授权修改远端。首次建项按[分阶段配置](PROJECT_SETUP.md#分阶段配置)执行。后续规则有差异时，分别报告 JSON 和平台实际状态。经授权后按受影响分支复用或原位更新规则，保留更严格的约束。`gh` 不可用时可手动处理，同样要在合并前核验实际保护。远端适配仍有未决项时保留旧基线。
@@ -114,7 +120,7 @@ if ($LASTEXITCODE -ne 0) { throw '无法取得模板差异' }
 1. 复核最终差异和项目定制，检查链接、配置解析、脚本语法、占位符、冲突标记与敏感信息。按影响运行 `openspec validate --specs --strict`、项目已有校验及本层适用测试。未经审阅不执行传入脚本。验证失败时报告具体路径并停止推进。
 2. 逐项记录已采纳、经确认保留项目实现或不适用（附理由）、暂缓及冲突。**只有本次整个版本差异均已处理、无未决项且本地复核通过时**，才将 `revision` 更新为 Remote，随对应变更在同一 PR 提交。不能按单个文件推进整库基线。
 3. 若仅迁入可独立验证的一部分，保留旧 `revision`，在 PR 记录尚未处理的路径和目标提交。下次仍从旧基线比较，复核已合入的部分。未解决的冲突不得写入提交。不得把暂缓项标记为不适用。旧基线缺失时只记录已确认的旧版本，无法确认则保留 `null`。
-4. 按[Git 协作指南](openspec/specs/git-collaboration/guide.md#模板更新评审)依次进入 `dev` 和 `main`。合并前若项目基线或相关文件改变，重新比较并验证当前候选。撤销时通过项目功能分支和 PR 一并恢复对应内容与原基线，保留此后独立的项目修改，不重置共享分支。
+4. 按[Git 协作指南](openspec/specs/git-collaboration/guide.md#模板更新评审)独立送审，默认合入 `dev` 后停止。仅在明确要求时按[交付授权范围](openspec/specs/git-collaboration/guide.md#交付授权范围)推进至 `main`，不得与业务变更混批。合并前若项目基线或相关文件改变，重新比较并验证当前候选。撤销时通过项目功能分支和 PR 一并恢复对应内容与原基线，保留此后独立的项目修改，不重置共享分支。
 
 例如只采纳了规范更新，工作流适配还在等待验证，则本次保留旧基线。下次比较时已更新的规范无需再改，工作流差异仍可见。
 

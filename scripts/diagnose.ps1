@@ -11,11 +11,15 @@ $operation = 'diagnose'
 # Verify the shared entry before dot-sourcing it, even for assume-unchanged files.
 try {
     $ErrorActionPreference = 'Stop'
-    $files = 'maintenance-entry.ps1','maintenance.py'
-    $tracked = @(git -C $PSScriptRoot ls-files -v --error-unmatch -- @files 2>$null)
-    if ($LASTEXITCODE -or $tracked.Count -ne 2 -or ($tracked -cnotmatch '^H ')) { throw 'unverified entry' }
-    git -C $PSScriptRoot diff --quiet HEAD -- @files 2>$null
-    if ($LASTEXITCODE) { throw 'mixed entry' }
+    if ($env:REPLICATOR_BUNDLE) {
+        if ((Split-Path $PSScriptRoot) -ne $env:REPLICATOR_BUNDLE) { throw 'wrong bundle' }
+    } else {
+        $files = 'maintenance-entry.ps1','maintenance.py'
+        $tracked = @(git -C $PSScriptRoot ls-files -v --error-unmatch -- @files 2>$null)
+        if ($LASTEXITCODE -or $tracked.Count -ne 2 -or ($tracked -cnotmatch '^H ')) { throw 'unverified entry' }
+        git -C $PSScriptRoot diff --quiet HEAD -- @files 2>$null
+        if ($LASTEXITCODE) { throw 'mixed entry' }
+    }
 } catch {
     [Console]::Error.WriteLine('{"code":"TOOL_SOURCE_INVALID","marker":"DIAGNOSE_FAILED","stage":"工具来源","switched":false,"backup_verified":false,"recovery":"请重新取得同一固定提交的干净工具副本。"}')
     exit 1

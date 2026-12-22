@@ -5,10 +5,11 @@
 ## 1. 写入与校验
 
 1. **准备**　在开发与 CI 的专用 Python 3.11+ 环境运行 `python -m pip install -r scripts/hooks/requirements-skill.txt`。让宿主使用同一环境的 `python`。校验器不安装依赖，不执行技能脚本。此依赖只用于开发检查。
-2. **配置**　保留项目根的 `.codex/hooks.json` 和 `.claude/settings.json`，与已有 Hook 合并后审阅、授权并重新加载。在项目根启动 Codex，覆盖 `apply_patch`。Claude Code 通过 `CLAUDE_PROJECT_DIR` 定位，覆盖 `Write`、`Edit`、`MultiEdit`。在隔离副本验证创建、改写、多文件补丁、改名及无关路径。
-3. **写前**　`PreToolUse` 提醒完整阅读 `openspec/specs/skill-writing/spec.md` 与 `openspec/specs/skill-writing/guide.md`。规范更新、切换会话或丢失上下文后重读。Shell、生成器、外部编辑和未启用 Hook 的宿主均显式执行同一流程。
-4. **写后**　`PostToolUse` 只读检查命中的入口，成功时向 Agent 返回提示，失败时以退出码 2 将诊断写入标准错误。失败不能撤销已写入内容。修正并显式复验后方可交付。单包示例为 `python -I -X utf8 scripts/hooks/guard_skill_write.py skills/example/SKILL.md`，将示例路径换成实际入口。删除或移动还须检查旧引用、安装清单与注册。配套文件单独变更时主动复验入口。
-5. **提交与 CI**　在独立、干净的交付目录执行 `python -I -X utf8 scripts/hooks/guard_skill_write.py skills`，按实际情况传一个或多个技能父目录或文件。目录递归检查，缺失、空目录、解析失败或结构错误返回非零。未交付任何 Skill 的项目注明不适用。校验失败须阻止合入，另核对预期技能清单以发现整包缺失。
+2. **配置**　保留项目根的 `.codex/hooks.json`、`.claude/settings.json` 和 `.agents/hooks.json`，与已有 Hook 合并后审阅、授权并重新加载。在项目根启动 Codex，覆盖 `apply_patch`。Claude Code 通过 `CLAUDE_PROJECT_DIR` 定位，覆盖 `Write`、`Edit`、`MultiEdit`。Antigravity App 和 Agy CLI 通过 `writing-guards` 覆盖 `write_file`、`edit_file`，在各自的工作区验证。CLI 可用 `/hooks` 查注册。在隔离副本验证创建、改写、多文件补丁、改名及无关路径。
+3. **写前辅助**　`PreToolUse` 指向 `openspec/specs/skill-writing/spec.md` 与 `openspec/specs/skill-writing/guide.md`。不依赖提示提前送达，不为此注入会话或每轮模型上下文。
+4. **写后复核**　`PostToolUse` 读取实际入口并返回结构结果及两份规范路径。Codex 和 Claude Code 失败时通过标准错误和退出码 2 反馈。Antigravity App 与 Agy CLI 在成功的工具结果后追加反馈，Hook 退出码为 0。写入不会因此撤销。Agent 未读完两份规范、规范变化或上下文失效时立即补读，再核对触发、资源、授权、工具契约与失败路径。结构通过仍须复核行为。
+5. **纠正与复验**　校验器不改文件。Agent 只修正有依据、获授权的问题，不擅改业务意图，合规时停止改写。删除或移动时复核引用、清单和注册，不重建已按意图移除的入口。修正后、资源单独变化、写入异常、反馈缺失或使用 Shell、生成器及外部编辑时，核实落盘内容并显式运行 `python -I -X utf8 scripts/hooks/guard_skill_write.py skills/example/SKILL.md`，将路径换成实际受影响入口。未解决的失败阻止交付。缺依赖、无法判断或无进展时报告，禁止循环重写。
+6. **提交与 CI**　在独立、干净的交付目录执行 `python -I -X utf8 scripts/hooks/guard_skill_write.py skills`，按实际情况传一个或多个技能父目录或文件。目录递归检查，缺失、空目录、解析失败或结构错误返回非零。未交付任何 Skill 的项目注明不适用。校验失败须阻止合入，另核对预期技能清单以发现整包缺失。
 
 结构检查覆盖 YAML、名称、描述字段、正文、篇幅和可识别的包内引用。资源索引采用反引号包裹的相对文件名或 Markdown 行内链接。超过 500 行会提示审查，按第 2.3 节记录评审结论。选择质量、语义、动态路径、宿主扩展与真实行为另行验收。
 

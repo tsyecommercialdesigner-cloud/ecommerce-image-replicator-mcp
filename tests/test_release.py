@@ -55,6 +55,20 @@ def set_jobs(api, plan):
         dict(data["jobs"][0], name=name, id=i + 41, head_sha=api["actions/runs/1"]["head_sha"])
         for i, name in enumerate(names)
     ]
+    for job in data["jobs"]:
+        job["steps"] = []
+        if job["name"] == "quality":
+            job["steps"].append(dict(name="Require actual successful checks", conclusion="success"))
+        if job["name"].startswith("checks "):
+            job["steps"] = [
+                dict(name="Run selected PR tests", conclusion="success"),
+                dict(
+                    name="Verify clean managed installation (main integration)",
+                    conclusion="success"
+                    if plan["branch"] == "main" and plan["scope"] == "regular"
+                    else "skipped",
+                ),
+            ]
     data["total_count"] = len(names)
 
 
@@ -71,7 +85,7 @@ def test_live_candidate(batch, branch, queue):
     pr.update(state="open", merged=False, merge_commit_sha=head)
     pr["base"].update(ref=branch, sha=base)
     if branch == "dev":
-        pr["head"]["ref"] = "feature/sync"
+        run["head_branch"] = pr["head"]["ref"] = "feature/sync"
     live = api["git/ref/heads/" + branch] = {"object": {"sha": base}}
     commit = api["commits/" + head] = dict(api["commits/" + SHA], sha=head)
     if queue:
@@ -88,6 +102,11 @@ def test_live_candidate(batch, branch, queue):
         return v.verify_candidate(1, None, plan, branch, before_merge=True)
 
     assert check()["plan"] == plan
+    tests = api["actions/runs/1/attempts/3/jobs?per_page=100"]["jobs"][2]["steps"][0]
+    tests["conclusion"] = "skipped"
+    with pytest.raises(ValueError):
+        check()
+    tests["conclusion"] = "success"
     for obj, key in [(live["object"], "sha")] + (
         [(ref["object"], "sha"), (commit["parents"][1], "sha")]
         if queue
@@ -99,14 +118,42 @@ def test_live_candidate(batch, branch, queue):
             check()
         obj[key] = old
         assert check()["plan"] == plan
+    if not queue:
+        original = run.pop("head_branch")
+        with pytest.raises(ValueError):
+            check()
+        run["head_branch"] = "feature/other"
+        with pytest.raises(ValueError):
+            check()
+        run["head_branch"] = original
+        if branch == "dev":
+            run["head_branch"] = pr["head"]["ref"] = "feature/normal"
+            assert check()["plan"] == plan
+        pr["state"] = "closed"
+        with pytest.raises(ValueError):
+            check()
+        pr["state"] = "open"
+    with pytest.raises(ValueError):
+        v.verify_candidate(1, None, plan, branch, before_merge=True, attempt=0)
     del api["git/ref/heads/" + branch]
     with pytest.raises(KeyError):
         check()
 
 
 def make_batch(monkeypatch, merged_plan=None):
+    monkeypatch.setenv("CANDIDATE_ATTEMPT", "3")
+    monkeypatch.setenv("GITHUB_SHA", DEF)
+    fresh = v.evidence_format(TAG, SHA) == 3
     prefix = v.PACKAGE.replace("-", "_") + "-" + TAG[1:]
     files = {prefix + ".tar.gz": b"source", prefix + "-py3-none-any.whl": b"wheel"}
+    if v.windows_required(TAG):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("scripts/maintenance-entry.ps1", b"entry")
+            for name in ("pyproject.toml", "uv.lock", "runtime.txt"):
+                z.writestr(name, b"sample")
+            z.writestr(prefix + "-py3-none-any.whl", b"wheel")
+        files[v.windows_name(TAG)] = buf.getvalue()
     digest = v.digest(v.canonical(v.packages(TAG, files)))
     api = {}
     for i, name, sha, event, wf in [
@@ -136,6 +183,7 @@ def make_batch(monkeypatch, merged_plan=None):
                     run_attempt=3,
                     head_sha=sha,
                     id=i + 40,
+                    completed_at="2026-01-01T00:00:00Z",
                 )
             ],
         )
@@ -154,6 +202,7 @@ def make_batch(monkeypatch, merged_plan=None):
         plan = dict(
             event="pull_request",
             branch="main",
+            scope="regular",
             base=base,
             head=head,
             sources=[source],
@@ -171,10 +220,10 @@ def make_batch(monkeypatch, merged_plan=None):
         api[f"pulls/{plan['pr']}"] = dict(
             number=plan["pr"],
             merged=True,
-            merged_at="today",
+            merged_at="2026-01-02T00:00:00Z",
             merge_commit_sha=SHA,
             base=dict(ref="main"),
-            head=dict(sha=source, ref="dev"),
+            head=dict(sha=source, ref="dev", repo=dict(full_name=v.REPO)),
         )
         z = io.BytesIO()
         with zipfile.ZipFile(z, "w") as f:
@@ -195,13 +244,66 @@ def make_batch(monkeypatch, merged_plan=None):
             ],
         ]
         data = api["actions/runs/2/attempts/3/jobs?per_page=100"]
+        if fresh:
+            extra.append("release-quality")
+            data["jobs"][0]["name"] += " 1-3 42"
         data["jobs"].extend(
             [dict(data["jobs"][0], name=name, id=60 + i) for i, name in enumerate(extra)]
         )
         data["total_count"] = len(data["jobs"])
-    info = v.evidence(TAG, SHA, files, candidate, 2, DEF, 42)
+        if fresh:
+            for job in data["jobs"]:
+                name = job["name"]
+                if " / full " in name:
+                    job["steps"] = [
+                        dict(name="Run preflight and full regression", conclusion="success"),
+                    ]
+                else:
+                    names = ["Verify frozen packages"]
+                    if " / install " in name:
+                        names.append("Test both frozen packages end to end")
+                        if "windows" in name:
+                            names.append("Verify historical upgrades and rollbacks")
+                    elif name == "validate / build":
+                        names = ["Build once"]
+                    elif name == "release-quality":
+                        names = ["Require the verified frozen artifact"]
+                    job["steps"] = [dict(name=s, conclusion="success") for s in names]
+    if fresh:
+        path = "actions/runs/5/attempts/1"
+        api[path] = dict(api["actions/runs/2"], id=5, run_attempt=1)
+        api[path + "/jobs?per_page=100"] = dict(
+            total_count=1,
+            jobs=[
+                dict(
+                    id=88,
+                    run_id=5,
+                    run_attempt=1,
+                    head_sha=DEF,
+                    name=f"publish {TAG} {SHA} 2-3",
+                    status="completed",
+                    conclusion="success",
+                )
+            ],
+        )
+    info = v.evidence(
+        TAG,
+        SHA,
+        files,
+        candidate,
+        2,
+        DEF,
+        42,
+        release_attempt=3,
+        publication={"run_id": 5, "attempt": 1} if fresh else None,
+    )
     assets = []
-    for i, (name, data) in enumerate((files | {v.EVIDENCE: v.canonical(info)}).items()):
+    for i, (name, data) in enumerate(
+        sorted(
+            (files | {v.EVIDENCE: v.canonical(info)}).items(),
+            key=lambda pair: pair[0].endswith(".zip"),
+        )
+    ):
         api[f"releases/assets/{i}"] = data
         assets.append(dict(name=name, id=i, size=len(data), digest="sha256:" + v.digest(data)))
     record = dict(
@@ -306,11 +408,24 @@ def rerun(api, number):
     return key + "/attempts/3"
 
 
-@pytest.mark.parametrize("tag", ["v0.1.10", TAG])
+@pytest.mark.parametrize("tag", ["v0.1.10", "v0.1.11", "v0.1.12", "v0.1.13"])
 @pytest.mark.parametrize("number", [1, 2])
 def test_frozen_attempt_survives_rerun(monkeypatch, tag, number):
     monkeypatch.setattr(sys.modules[__name__], "TAG", tag)
     api, record, info = make_batch(monkeypatch)
+    if tag in ("v0.1.11", "v0.1.12"):
+        plan = info["candidate"]["plan"]
+        old_digest = v.digest(v.canonical(plan))
+        del plan["scope"]
+        new_digest = v.digest(v.canonical(plan))
+        jobs = info["candidate"]["jobs"]
+        info["candidate"]["jobs"] = {k.replace(old_digest, new_digest): i for k, i in jobs.items()}
+        raw = api["releases/assets/2"] = v.canonical(info)
+        record["assets"][2].update(size=len(raw), digest="sha256:" + v.digest(raw))
+        for job in v.jobs_for(1, 3):
+            job["name"] = job["name"].replace(old_digest, new_digest)
+            job.pop("steps", None)
+        api["actions/runs/1"].pop("head_branch")
     old = rerun(api, number)
     if tag != "v0.1.10":
         rel.publish(tag, SHA, 1, record, False)
@@ -333,7 +448,7 @@ def test_frozen_attempt_survives_rerun(monkeypatch, tag, number):
         v.official(tag, SHA)
 
 
-@pytest.mark.parametrize("tag", ["v0.1.10", TAG])
+@pytest.mark.parametrize("tag", ["v0.1.10", "v0.1.11", "v0.1.12", "v0.1.13"])
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", None])
 def test_frozen_release_requires_success(monkeypatch, tag, conclusion):
     monkeypatch.setattr(sys.modules[__name__], "TAG", tag)
@@ -367,7 +482,7 @@ def test_contract():
     def read(name):
         return yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
 
-    assert not read("release")[True]["workflow_dispatch"]["inputs"]["publish"]["default"]
+    assert read("release")[True]["workflow_dispatch"]["inputs"]["action"]["default"] == "validate"
     assert read("release")["jobs"]["publish"]["environment"] == "release"
     assert list(read("validate")[True]) == ["workflow_call"]
     assert read("validate")["permissions"]["contents"] == "read"
@@ -383,12 +498,51 @@ def test_contract():
     assert "scripts/check.py --level release" in entry
     assert entry.count("uv build") == 1 and "scripts/verify_candidate_install.py dist" in entry
     assert "pip-audit" in entry and "workflow_dispatch" in entry
-    assert not inputs["create_draft"]["default"]
+    assert inputs["action"]["options"] == ["validate", "draft", "publish", "resume"]
     jobs = read("release")["jobs"]
     assert jobs["verify"]["name"] == "release-quality"
+    assert jobs["publish"]["name"] == (
+        "publish ${{ inputs.tag }} ${{ inputs.target_sha }} "
+        "${{ inputs.validation_run_id }}-${{ inputs.validation_attempt }}"
+    )
+    for workflow, group, names in [
+        (
+            "ci",
+            "checks",
+            ["Verify clean managed installation (main integration)", "Run selected PR tests"],
+        ),
+        ("ci", "result", ["Require actual successful checks"]),
+        (
+            "validate",
+            "full",
+            ["Run preflight and full regression"],
+        ),
+        ("validate", "build", ["Build once"]),
+        (
+            "validate",
+            "install",
+            [
+                "Verify frozen packages",
+                "Test both frozen packages end to end",
+                "Verify historical upgrades and rollbacks",
+            ],
+        ),
+        ("validate", "summary", ["Verify frozen packages"]),
+        ("release", "verify", ["Require the verified frozen artifact"]),
+    ]:
+        actual = [step.get("name") for step in read(workflow)["jobs"][group]["steps"]]
+        assert all(actual.count(name) == 1 for name in names)
     assert jobs["publish"]["environment"] == "release"
-    assert "(inputs.create_draft || inputs.publish)" in jobs["publish"]["if"]
-    assert "needs.verify.result == 'success'" in jobs["publish"]["if"]
+    assert "inputs.action != 'validate'" in jobs["publish"]["if"]
+    assert jobs["validate"]["if"] == "inputs.action == 'validate'"
+    assert jobs["publish"]["needs"] == "plan"
+    assert "scripts/check.py --level e2e" in entry
+    assert read("release")["permissions"]["contents"] == "read"
+    assert [k for k, j in jobs.items() if j.get("permissions", {}).get("contents") == "write"] == [
+        "publish"
+    ]
+    assert "v0.1.12" in validate
+    assert "needs.validate.result" in str(jobs["verify"])
     assert "'v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11'" in validate
     assert "--candidate $env:TARGET" in validate
     assert "uv build" not in str(read("release")["jobs"]["publish"])
@@ -417,34 +571,60 @@ def test_history(monkeypatch):
             v.official("v" + version, SHA)
 
 
-def test_preflight(batch, monkeypatch):
-    api, r, _ = batch
+def new_batch(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "TAG", "v0.1.13")
+    return make_batch(monkeypatch)
+
+
+def writer_status(api, active):
+    for item in (api["actions/runs/5/attempts/1"], v.jobs_for(5, 1)[0]):
+        item.update(
+            status="in_progress" if active else "completed",
+            conclusion=None if active else "success",
+        )
+
+
+def test_preflight(monkeypatch):
+    api, r, _ = new_batch(monkeypatch)
     monkeypatch.setenv("GITHUB_REPOSITORY", v.REPO)
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
 
     def git(cmd, *args):
+        if cmd == "rev-parse":
+            return "sha1"
         if cmd == "merge-base":
             assert args == ("--is-ancestor", SHA, "HEAD")
             return ""
-        return (ROOT / args[0].split(":")[1]).read_text("utf8")
+        return (
+            (ROOT / args[0].split(":")[1])
+            .read_text("utf8")
+            .replace(
+                tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], TAG[1:]
+            )
+        )
 
     monkeypatch.setattr(rel, "git", git)
     api["git/ref/tags/" + TAG] = None
-    assert rel.preflight(TAG, SHA, 1) == r
+    assert rel.preflight(TAG, SHA, 1, 3) == r
+    step = v.jobs_for(1, 3)[3]["steps"][0]
+    step["conclusion"] = "skipped"
+    with pytest.raises(ValueError):
+        rel.preflight(TAG, SHA, 1, 3)
+    step["conclusion"] = "success"
     api["git/ref/tags/" + TAG] = True
     api["commits/" + TAG]["sha"] = DEF
     with pytest.raises(ValueError):
-        rel.preflight(TAG, SHA, 1)
+        rel.preflight(TAG, SHA, 1, 3)
     monkeypatch.setenv("GITHUB_REF", "refs/heads/dev")
     with pytest.raises(ValueError):
-        rel.preflight(TAG, SHA, 1)
+        rel.preflight(TAG, SHA, 1, 3)
 
 
 @pytest.mark.parametrize("public", [False, True])
-def test_new_draft(batch, monkeypatch, public):
-    api, r, _ = batch
-    api["actions/runs/2"].update(status="in_progress", conclusion=None)
+def test_new_draft(monkeypatch, public):
+    api, r, info = new_batch(monkeypatch)
+    writer_status(api, True)
     calls = []
 
     def create(*args):
@@ -454,21 +634,29 @@ def test_new_draft(batch, monkeypatch, public):
             calls.append(args)
             return
         assert args[0] == "create" and "--draft" in args
-        assert {Path(p).name for p in args[2:5]} == {a["name"] for a in r["assets"]}
+        assert {Path(p).name for p in args[2 : args.index("--draft")]} == {
+            a["name"] for a in r["assets"]
+        }
         calls.append(args)
         api["releases?per_page=100&page=1"] = [r]
 
     monkeypatch.setattr(rel, "gh", create)
     for k, value in dict(
-        ARTIFACT="42", GITHUB_RUN_ID="2", GITHUB_RUN_ATTEMPT="3", GITHUB_SHA=DEF
+        VALIDATION_RUN="2",
+        VALIDATION_ATTEMPT="3",
+        GITHUB_RUN_ID="5",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_SHA=DEF,
     ).items():
         monkeypatch.setenv(k, value)
     rel.publish(TAG, SHA, 1, None, public)
     if public:
         assert [call[0] for call in calls] == ["create", "edit"]
+        del api["actions/artifacts/42"]
         with pytest.raises(ValueError):
             v.official(TAG, SHA)
-        api["actions/runs/2"].update(status="completed", conclusion="success")
+        writer_status(api, False)
+        assert v.official(TAG, SHA)[0] == info
         assert v.official(TAG, SHA)[0]["release"]["attempt"] == 3
         return
     assert len(calls) == 1 and rel.find_draft(TAG)["id"] == 78
@@ -515,7 +703,7 @@ def test_numeric_format():
         with pytest.raises(ValueError):
             v.evidence_format(tag, SHA)
     assert v.evidence_format("v0.1.10", SHA) == 1
-    assert v.evidence_format("v0.1.100", SHA) == 2
+    assert v.evidence_format("v0.1.100", SHA) == 3
 
 
 def test_legacy_push(monkeypatch):
@@ -567,6 +755,9 @@ def test_reject_bad_new_record(monkeypatch, fault):
         "changed",
         "queue",
         "regroup",
+        "fork",
+        "late",
+        "reversed",
         "expired",
         "partial",
         "attempt",
@@ -579,6 +770,12 @@ def test_merge_identity(batch, fault):
     commit = api["commits/" + SHA]
     pr = api["pulls/7"]
     jobs = api["actions/runs/1/attempts/3/jobs?per_page=100"]
+    if fault == "fork":
+        pr["head"]["repo"]["full_name"] = "other/fork"
+    if fault == "late":
+        jobs["jobs"][0]["completed_at"] = "2026-01-03T00:00:00Z"
+    if fault == "reversed":
+        commit["parents"].reverse()
     if fault == "tree":
         commit["commit"]["tree"]["sha"] = DEF
     if fault == "source":
@@ -673,7 +870,10 @@ def test_merged_git_tree(tmp_path, monkeypatch):
     git("checkout", "-q", head)
     data = {
         "number": 3,
-        "pull_request": {"base": {"sha": base, "ref": "main"}, "head": {"sha": src, "ref": "dev"}},
+        "pull_request": {
+            "base": {"sha": base, "ref": "main"},
+            "head": {"sha": src, "ref": "dev", "repo": {"full_name": v.REPO}},
+        },
     }
     plan = ci_policy.candidate_plan(
         ci_policy.plan("pull_request", data, "refs/pull/3/merge", head), data
@@ -722,7 +922,13 @@ def test_merged_git_tree(tmp_path, monkeypatch):
     old = rerun(records, 1)
     release_attempt = rerun(records, 2)
     check_manual.published(section, TAG, target)
-    monkeypatch.setitem(maintenance.RELEASE, "official", v.official)
+    files = tmp_path / "downloads"
+    files.mkdir()
+    pins = tmp_path / "record.json"
+    for asset in public["assets"]:
+        (files / asset["name"]).write_bytes(records[f"releases/assets/{asset['id']}"])
+    monkeypatch.setenv("REPLICATOR_RELEASE_RECORD", str(pins))
+    monkeypatch.setenv("REPLICATOR_RELEASE_FILES", str(files))
     monkeypatch.setattr(maintenance, "ROOT", tmp_path / "tools")
     monkeypatch.setattr(maintenance, "git", lambda *args: maintenance.KNOWN["0.1.10"])
     monkeypatch.setattr(
@@ -740,6 +946,9 @@ def test_merged_git_tree(tmp_path, monkeypatch):
             records[failed]["conclusion"] = "failure"
             with pytest.raises(ValueError):
                 check_manual.published(section, TAG, target)
+            pins.unlink(missing_ok=True)
+        else:
+            pins.write_bytes(v.export_record(TAG, target))
         error = "请核对正式发布" if failed else "verified"
         for mode in (None, False, True):
             options = dict(
@@ -765,8 +974,8 @@ def test_merged_git_tree(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "fault", ["branch", "version", "published", "push", "event", "repo", "old", "ancestor"]
 )
-def test_preflight_rejects(batch, monkeypatch, fault):
-    api, record, _ = batch
+def test_preflight_rejects(monkeypatch, fault):
+    api, record, _ = new_batch(monkeypatch)
     for key, val in {
         "GITHUB_REPOSITORY": v.REPO,
         "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -775,11 +984,19 @@ def test_preflight_rejects(batch, monkeypatch, fault):
         monkeypatch.setenv(key, val)
 
     def git(cmd, *args):
+        if cmd == "rev-parse":
+            return "sha1"
         if cmd == "merge-base":
             if fault == "ancestor":
                 raise ValueError("unrelated")
             return ""
-        raw = (ROOT / args[0].split(":")[1]).read_text("utf8")
+        raw = (
+            (ROOT / args[0].split(":")[1])
+            .read_text("utf8")
+            .replace(
+                tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], TAG[1:]
+            )
+        )
         return raw.replace(TAG[1:], "0.0.1") if fault == "version" else raw
 
     monkeypatch.setattr(rel, "git", git)
@@ -795,7 +1012,7 @@ def test_preflight_rejects(batch, monkeypatch, fault):
     if fault == "event":
         monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     with pytest.raises(ValueError):
-        rel.preflight("v0.1.10" if fault == "old" else TAG, SHA, 1)
+        rel.preflight("v0.1.10" if fault == "old" else TAG, SHA, 1, 3)
 
 
 def test_resume_identity(batch, monkeypatch):
@@ -809,8 +1026,489 @@ def test_resume_identity(batch, monkeypatch):
     monkeypatch.setattr(rel, "preflight", lambda *a: None)
     monkeypatch.setattr(rel, "find_draft", lambda tag: record)
     for k, value in dict(
-        PHASE="publish", CANDIDATE_RUN="1", TAG=TAG, TARGET=SHA, DRAFT_ID="99"
+        ACTION="resume", PHASE="publish", CANDIDATE_RUN="1", TAG=TAG, TARGET=SHA, DRAFT_ID="99"
     ).items():
         monkeypatch.setenv(k, value)
     with pytest.raises(ValueError):
         rel.main()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "ok",
+        "attempt",
+        "expired",
+        "bytes",
+        "late",
+        "tree",
+        "wrong_run",
+        "failed",
+        "wrong_candidate",
+        "mixed",
+        "absent",
+    ],
+)
+def test_cross_run_reuse(monkeypatch, fault):
+    api, record, info = new_batch(monkeypatch)
+    monkeypatch.setattr(rel, "gh", lambda *a: pytest.fail("unexpected write"))
+    if fault == "ok":
+        rerun(api, 2)
+        rel.publish(TAG, SHA, 1, record, False)
+        assert info["publication"] == {"run_id": 5, "attempt": 1}
+        assert "release-quality" in info["release"]["jobs"]
+        return
+    if fault == "expired":
+        api["actions/artifacts/42"]["expired"] = True
+    if fault == "bytes":
+        files = v.frozen(TAG, 42, 2, 3)
+        changed = io.BytesIO()
+        with zipfile.ZipFile(changed, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, b"other" if name.endswith(".whl") else data)
+        api["actions/artifacts/42/zip"] = changed.getvalue()
+    if fault == "late":
+        v.jobs_for(1, 3)[0]["completed_at"] = "2026-01-03T00:00:00Z"
+    if fault == "tree":
+        api["commits/" + SHA]["commit"]["tree"]["sha"] = DEF
+    if fault == "wrong_run":
+        api["actions/artifacts/42"]["workflow_run"]["id"] = 5
+    if fault == "attempt":
+        api["actions/artifacts/42"]["name"] = "packages-4"
+    if fault == "wrong_candidate":
+        monkeypatch.setenv("CANDIDATE_ATTEMPT", "4")
+    if fault == "failed":
+        api["actions/runs/2/attempts/3"]["conclusion"] = "failure"
+    if fault == "absent":
+        del api["actions/artifacts/42"]
+    if fault == "mixed":
+        info["format"] = 2
+        raw = api["releases/assets/2"] = v.canonical(info)
+        record["assets"][2].update(size=len(raw), digest="sha256:" + v.digest(raw))
+    with pytest.raises((ValueError, KeyError)):
+        rel.publish(TAG, SHA, 1, record, True)
+
+
+@pytest.mark.parametrize(
+    "action,validation,draft,valid",
+    [
+        ("validate", "", "", True),
+        ("validate", "2", "", False),
+        ("draft", "2", "", True),
+        ("publish", "", "", False),
+        ("resume", "", "78", True),
+        ("resume", "2", "78", False),
+        ("other", "", "", False),
+    ],
+)
+def test_action_inputs(monkeypatch, action, validation, draft, valid):
+    calls = []
+    for key, value in dict(
+        ACTION=action,
+        VALIDATION_RUN=validation,
+        VALIDATION_ATTEMPT="3" if validation else "",
+        DRAFT_ID=draft,
+        CANDIDATE_RUN="1",
+        CANDIDATE_ATTEMPT="3",
+        TAG=TAG,
+        TARGET=SHA,
+        PHASE="plan",
+    ).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(rel, "preflight", lambda *a: calls.append(a))
+    monkeypatch.setattr(rel, "publish", lambda *a: pytest.fail("unexpected publication"))
+    if valid:
+        rel.main()
+        assert len(calls) == 1
+    else:
+        with pytest.raises(ValueError):
+            rel.main()
+        assert not calls
+
+
+@pytest.mark.parametrize("size", [40, 64])
+def test_object_format(size):
+    assert v.oid("a" * size, size)
+    for bad in ["a" * 12, "0" * size, "A" * size, "a" * (104 - size)]:
+        assert not v.oid(bad, size)
+    assert not v.oid("b" * 48, 48)
+
+
+@pytest.mark.parametrize(
+    "fault", ["wrong_target", "wrong_candidate", "failed", "empty", "expired", "attempt", "quality"]
+)
+def test_first_write_requires_frozen_validation(monkeypatch, fault):
+    api, _, _ = new_batch(monkeypatch)
+    writer_status(api, True)
+    for key, value in dict(
+        VALIDATION_RUN="2", VALIDATION_ATTEMPT="3", GITHUB_RUN_ID="5", GITHUB_RUN_ATTEMPT="1"
+    ).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(rel, "gh", lambda *a: pytest.fail("must not publish"))
+    jobs = api["actions/runs/2/attempts/3/jobs?per_page=100"]["jobs"]
+    if fault == "wrong_target":
+        jobs[0]["name"] = jobs[0]["name"].replace(SHA, DEF)
+    if fault == "wrong_candidate":
+        jobs[0]["name"] = jobs[0]["name"].replace(" 1-3 ", " 1-4 ")
+    if fault == "empty":
+        del api["actions/artifacts/42/zip"]
+    if fault == "expired":
+        api["actions/artifacts/42"]["expired"] = True
+    if fault == "failed":
+        api["actions/runs/2"]["conclusion"] = "failure"
+    if fault == "attempt":
+        monkeypatch.setenv("VALIDATION_ATTEMPT", "1")
+    if fault == "quality":
+        next(j for j in jobs if j["name"] == "release-quality")["conclusion"] = "failure"
+    with pytest.raises((ValueError, KeyError)):
+        rel.publish(TAG, SHA, 1, None, True)
+
+
+def test_validate_draft_resume_offline(monkeypatch):
+    api, record, info = new_batch(monkeypatch)
+    for key, value in dict(
+        TAG=TAG,
+        TARGET=SHA,
+        CANDIDATE_RUN="1",
+        ACTION="validate",
+        PHASE="plan",
+        GITHUB_REPOSITORY=v.REPO,
+        GITHUB_REF="refs/heads/main",
+        GITHUB_EVENT_NAME="workflow_dispatch",
+        GITHUB_RUN_ID="5",
+        GITHUB_RUN_ATTEMPT="1",
+        DRAFT_ID="",
+        VALIDATION_RUN="",
+        VALIDATION_ATTEMPT="",
+    ).items():
+        monkeypatch.setenv(key, value)
+
+    def git(cmd, *args):
+        if cmd == "rev-parse":
+            return "sha1"
+        if cmd == "merge-base":
+            return ""
+        if args[0].endswith("uv.lock"):
+            return f'[[package]]\nname="{v.PACKAGE}"\nversion="{TAG[1:]}"'
+        return f'[project]\nname="{v.PACKAGE}"\nversion="{TAG[1:]}"'
+
+    monkeypatch.setattr(rel, "git", git)
+    api["git/ref/tags/" + TAG] = None
+    api["releases/tags/" + TAG] = None
+    api["releases?per_page=100&page=1"] = []
+    writes = []
+
+    def gh(operation, *args):
+        writes.append(operation)
+        if operation == "create":
+            assert Path(args[4]).read_bytes() == v.canonical(info)
+            api["releases?per_page=100&page=1"] = [record]
+        else:
+            record["draft"] = False
+            api["releases/tags/" + TAG] = record
+
+    monkeypatch.setattr(rel, "gh", gh)
+    rel.main()
+    assert writes == []
+    for action, run, attempt, draft in [("draft", "2", "3", ""), ("resume", "", "", "78")]:
+        for k, val in dict(
+            ACTION=action,
+            VALIDATION_RUN=run,
+            VALIDATION_ATTEMPT=attempt,
+            DRAFT_ID=draft,
+            PHASE="publish",
+            GITHUB_RUN_ID="5" if not draft else "6",
+        ).items():
+            monkeypatch.setenv(k, val)
+        writer_status(api, not draft)
+        rel.main()
+    assert writes == ["create", "edit"]
+    api["actions/artifacts/42"]["expired"] = True
+    assert v.official(TAG, SHA)[0] == info
+
+
+@pytest.mark.parametrize(
+    "run,index,step",
+    [
+        (1, 2, 0),
+        (1, 3, 1),
+        (2, 0, 0),
+        (2, 1, 0),
+        (2, 2, 0),
+        (2, 4, 2),
+        (2, 3, 0),
+        (2, 4, 0),
+        (2, 5, 1),
+        (2, 6, 0),
+    ],
+)
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "skipped", "failure", "cancelled"])
+def test_required_steps(monkeypatch, run, index, step, fault):
+    api, record, _ = new_batch(monkeypatch)
+    monkeypatch.setattr(rel, "gh", lambda *args: pytest.fail("unexpected write"))
+    monkeypatch.setenv("VALIDATION_RUN", "2")
+    monkeypatch.setenv("VALIDATION_ATTEMPT", "3")
+    monkeypatch.setenv("GITHUB_RUN_ID", "5")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    steps = v.jobs_for(run, 3)[index]["steps"]
+    if fault == "missing":
+        steps.pop(step)
+    elif fault == "duplicate":
+        steps.append(steps[step])
+    else:
+        steps[step]["conclusion"] = fault
+    for draft in (None, record):
+        writer_status(api, draft is None)
+        with pytest.raises(ValueError):
+            rel.publish(TAG, SHA, 1, draft, True)
+    record["draft"] = False
+    with pytest.raises(ValueError):
+        v.official(TAG, SHA)
+
+
+def test_docs_steps(batch):
+    api, _, info = batch
+    plan = dict(info["candidate"]["plan"], scope="docs")
+    set_jobs(api, plan)
+    assert v.verify_candidate(1, SHA, plan)["plan"] == plan
+
+
+@pytest.mark.parametrize("branch", ["dev", "main"])
+def test_original_pr_branch(monkeypatch, branch):
+    api, record, info = new_batch(monkeypatch)
+    plan = dict(info["candidate"]["plan"], branch=branch)
+    set_jobs(api, plan)
+    pr = api["pulls/7"]
+    pr["base"]["ref"] = branch
+    source = pr["head"]["ref"] = "dev" if branch == "main" else "feature/sync"
+    run = api["actions/runs/1"]
+    api["git/ref/heads/" + source] = {"object": {"sha": DEF}}
+    run.pop("head_branch")
+    for wrong in (None, "feature/other"):
+        if wrong:
+            run["head_branch"] = wrong
+        with pytest.raises(ValueError):
+            v.verify_candidate(1, SHA, plan, branch)
+        if branch == "main":
+            with pytest.raises(ValueError):
+                v.verify_assets(record, TAG, SHA, True)
+    run["head_branch"] = source
+    assert v.verify_candidate(1, SHA, plan, branch)["plan"] == plan
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "repository",
+        "path",
+        "event",
+        "branch",
+        "attempt",
+        "job",
+        "version",
+        "target",
+        "validation",
+        "validation_attempt",
+        "failed",
+        "rerun",
+        "active",
+        "wrong_job_attempt",
+    ],
+)
+def test_first_publication_origin(monkeypatch, fault):
+    api, record, info = new_batch(monkeypatch)
+    monkeypatch.setattr(rel, "gh", lambda *args: pytest.fail("unexpected write"))
+    run = api["actions/runs/5/attempts/1"]
+    job = v.jobs_for(5, 1)[0]
+    if fault == "missing":
+        info["publication"] = dict(run_id=999999, attempt=44)
+        raw = api["releases/assets/2"] = v.canonical(info)
+        record["assets"][2].update(size=len(raw), digest="sha256:" + v.digest(raw))
+    elif fault == "repository":
+        run["repository"] = dict(full_name="other/repo")
+    elif fault == "path":
+        run["path"] = ".github/workflows/ci.yml"
+    elif fault == "event":
+        run["event"] = "push"
+    elif fault == "branch":
+        run["head_branch"] = "dev"
+    elif fault == "attempt":
+        run["run_attempt"] = 2
+    elif fault == "wrong_job_attempt":
+        job["run_attempt"] = 2
+    elif fault == "failed":
+        job["conclusion"] = "failure"
+    elif fault == "rerun":
+        api["actions/runs/5"] = dict(run, run_attempt=2)
+        run["conclusion"] = "failure"
+    elif fault == "active":
+        writer_status(api, True)
+        for writer in [(6, 1, DEF), (5, 2, DEF), (5, 1, SHA)]:
+            with pytest.raises(ValueError):
+                v.verify_assets(record, TAG, SHA, True, writer=writer)
+    else:
+        old, new = {
+            "job": ("publish", "resume"),
+            "version": (TAG, "v0.1.14"),
+            "target": (SHA, DEF),
+            "validation": ("2-3", "7-3"),
+            "validation_attempt": ("2-3", "2-4"),
+        }[fault]
+        job["name"] = job["name"].replace(old, new)
+    with pytest.raises((ValueError, KeyError)):
+        rel.publish(TAG, SHA, 1, record, True)
+    record["draft"] = False
+    with pytest.raises((ValueError, KeyError)):
+        v.official(TAG, SHA)
+
+
+def test_export_only_verified_publication(monkeypatch):
+    api, record, info = new_batch(monkeypatch)
+    with pytest.raises(ValueError):
+        v.export_record(TAG, SHA)
+    record.update(draft=False, prerelease=True)
+    with pytest.raises(ValueError):
+        v.export_record(TAG, SHA)
+    record.update(prerelease=False)
+    writer_status(api, True)
+    with pytest.raises(ValueError):
+        v.export_record(TAG, SHA)
+    writer_status(api, False)
+    pins = v.export_record(TAG, SHA)
+    assert pins == v.canonical(
+        v.member_record(
+            info, record["published_at"], v.digest(b"entry"), v.managed(v.frozen(TAG, 42, 2, 3))
+        )
+    )
+    assert v.digest(api["releases/assets/2"]).encode() in pins
+    rerun(api, 2)
+    assert v.export_record(TAG, SHA) == pins
+
+
+def test_offline_record(monkeypatch, tmp_path):
+    api, record, info = new_batch(monkeypatch)
+    record["draft"] = False
+    pins = tmp_path / "trusted.json"
+    pins.write_bytes(v.export_record(TAG, SHA))
+    folder = tmp_path / "assets"
+    folder.mkdir()
+    for a in record["assets"]:
+        (folder / a["name"]).write_bytes(api[f"releases/assets/{a['id']}"])
+    monkeypatch.setattr(v, "request", lambda *args: pytest.fail("network"))
+    assert v.verify_local(TAG, SHA, pins, folder) == info
+    for tag, sha in [(TAG, DEF), ("v0.1.14", SHA)]:
+        with pytest.raises(ValueError):
+            v.verify_local(tag, sha, pins, folder)
+    fake = folder / "record.json"
+    fake.write_bytes(pins.read_bytes())
+    with pytest.raises(ValueError):
+        v.verify_local(TAG, SHA, fake, folder)
+    (folder / v.EVIDENCE).write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        v.verify_local(TAG, SHA, pins, folder)
+
+
+@pytest.mark.parametrize("tag", ["v0.1.12", "v0.1.13", "v0.2.0"])
+def test_exact_windows_boundary(tag):
+    prefix = v.PACKAGE.replace("-", "_") + "-" + tag[1:]
+    files = {prefix + ".tar.gz": b"s", prefix + "-py3-none-any.whl": b"w"}
+    if tag != "v0.1.12":
+        with pytest.raises(ValueError):
+            v.packages(tag, files)
+        files[v.windows_name(tag)] = b"z"
+    assert len(v.packages(tag, files)) == len(files)
+    with pytest.raises(ValueError):
+        v.packages(tag, files | {"other.zip": b"x"})
+
+
+def test_windows_cli_dispatch(tmp_path, monkeypatch):
+    import runpy
+
+    cli = runpy.run_path(str(ROOT / "tests/upgrade_roundtrip.py"))["main"]
+    scope = cli.__globals__
+    seen = []
+    monkeypatch.setitem(scope, "TARGETS", dict(reversed(scope["TARGETS"].items())))
+    monkeypatch.setitem(scope, "windows_matrix", lambda args, *_: seen.append(args.baseline))
+    monkeypatch.setenv("CHECK_REPORTS", str(tmp_path))
+    (ROOT / ".cache").mkdir(exist_ok=True)
+    workflow = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text("utf8"))
+    loop = workflow["jobs"]["install"]["steps"][-1]["run"].splitlines()[0]
+    starts = [s.strip(" '") for s in loop.split(" in ")[1].split(")")[0].split(",")]
+    assert tuple(starts) == scope["WINDOWS_BASELINES"]
+    for version in [*starts, "v0.1.1"]:
+        monkeypatch.setattr(
+            sys, "argv", ["probe", "--baseline", version, "--candidate", SHA, "--dist", "dist"]
+        )
+        if version == "v0.1.1":
+            with pytest.raises(SystemExit) as exc:
+                cli()
+            assert exc.value.code == 2
+        else:
+            cli()
+    assert seen == ["v0.1.12", "v0.1.7", "v0.1.8", "v0.1.9", "v0.1.10", "v0.1.11", "package"]
+
+
+def test_windows_freeze_and_migration():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text("utf8"))["jobs"]
+    assert jobs["build"]["runs-on"] == "windows-latest"
+    assert "dist/*.zip" in jobs["build"]["steps"][-1]["with"]["path"]
+    steps = jobs["install"]["steps"]
+    assert steps[-1]["name"] == "Verify historical upgrades and rollbacks"
+    assert "--dist dist" in steps[-1]["run"]
+    assert steps[-1]["run"].index("v0.1.12") < steps[-1]["run"].index("v0.1.7")
+    assert "'package'" in steps[-1]["run"]
+
+
+def test_frozen_duplicate_windows_member(monkeypatch):
+    api, _, _ = new_batch(monkeypatch)
+    files = v.frozen(TAG, 42, 2, 3)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+        with pytest.warns(UserWarning):
+            z.writestr(v.windows_name(TAG), b"x")
+    api["actions/artifacts/42/zip"] = out.getvalue()
+    with pytest.raises(ValueError):
+        v.frozen(TAG, 42, 2, 3)
+
+
+@pytest.mark.parametrize("attempt", ["none", "api.github.com", "example.invalid"])
+def test_monitored_child(tmp_path, attempt):
+    import os
+    import runpy
+    import subprocess
+
+    cli = runpy.run_path(str(ROOT / "tests/upgrade_roundtrip.py"))
+    env = dict(os.environ, UV_CACHE_DIR=str(tmp_path))
+    env.pop("UV_OFFLINE", None)
+    original = env.copy()
+    report = {"observations": {}, "proxy_attempts": {"github": 0, "other": 0}}
+    probe = """
+import os,sys,http.client
+from urllib.parse import urlsplit
+assert os.environ['UV_OFFLINE']=='1'
+assert os.environ['REPLICATOR_OFFLINE_CACHE']==os.environ['UV_CACHE_DIR']
+u=urlsplit(os.environ['HTTPS_PROXY'])
+assert u.hostname=='127.0.0.1'
+if sys.argv[1]!='none':
+    c=http.client.HTTPConnection('127.0.0.1',u.port,timeout=3)
+    c.request('CONNECT',sys.argv[1]+':443')
+    assert c.getresponse().status==429
+"""
+
+    def run(command):
+        subprocess.run(command, env=env, check=True, timeout=10)
+
+    command = [sys.executable, "-I", "-B", "-c", probe, attempt]
+    if attempt == "none":
+        for mode in ("default", "overwrite"):
+            for op in ("install", "upgrade", "diagnose", "rollback", "uninstall"):
+                cli["offline_entry"](run, command, env, report, mode, op)
+        assert len(report["observations"]) == 10
+    else:
+        with pytest.raises(AssertionError):
+            cli["offline_entry"](run, command, env, report, "default", "install")
+        assert report["proxy_attempts"]["github" if attempt == "api.github.com" else "other"] == 1
+    assert env == original

@@ -48,7 +48,7 @@ def code_blocks(text: str) -> list[tuple[str, str, int]]:
 
 
 def changed(base, head="HEAD"):
-    if not re.fullmatch("[0-9a-f]{40}", base) or base == "0" * 40:
+    if not re.fullmatch("(?:[0-9a-f]{40}|[0-9a-f]{64})", base) or not int(base, 16):
         return []
     try:
         data = subprocess.check_output(
@@ -116,7 +116,11 @@ def docs_only(paths, base=None):
 
 
 def plan(event, payload, ref, head):
-    if not re.fullmatch("[0-9a-f]{40}", head) or head != git("rev-parse", "HEAD"):
+    if (
+        not re.fullmatch("(?:[0-9a-f]{40}|[0-9a-f]{64})", head)
+        or not int(head, 16)
+        or head != git("rev-parse", "HEAD")
+    ):
         raise ValueError("Wrong checkout")
     if event == "pull_request":
         pr = payload["pull_request"]
@@ -140,7 +144,12 @@ def plan(event, payload, ref, head):
             raise ValueError("Wrong merge group")
     else:
         raise ValueError("Unsupported event")
-    if target not in ("dev", "main") or not re.fullmatch("[a-f0-9]{40}", base) or base == "0" * 40:
+    if (
+        len(base) != len(head)
+        or target not in ("dev", "main")
+        or not re.fullmatch("[a-f0-9]+", base)
+        or not int(base, 16)
+    ):
         raise ValueError("Unknown candidate")
     paths = changed(base, head)
     docs = docs_only(paths, base)
@@ -226,11 +235,13 @@ def candidate_plan(p, payload):
     if (
         not source
         or previous != p["head"]
+        or any(not vr.oid(s, len(p["head"])) for s in source)
         or (p["event"] == "pull_request" and source != [p["pr_head"]])
     ):
         raise ValueError("Missing merge inputs")
     return dict(
         branch=p["level"],
+        scope=p["scope"],
         base=p["base"],
         sources=source,
         head=p["head"],
@@ -270,7 +281,7 @@ def main():
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
         for k in ("level", "scope", "head", "reason", "digest"):
             print(k + "=" + p[k], file=out)
-        print("base=" + (p["base"] if re.fullmatch("[0-9a-f]{40}", p["base"]) else ""), file=out)
+        print("base=" + p["base"], file=out)
 
 
 if __name__ == "__main__":

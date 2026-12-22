@@ -1,18 +1,12 @@
 # ecommerce-image-replicator-mcp
 
-> 自 v0.1.8 起，优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。旧版 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
->
-> 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
->
-> 遇到分析 `outcome_unknown` 或 `verify_analysis_outcome` 立即暂停该图。用 `preflight_run` 读取对应图和分析项的 `attempt_id`，请操作者核对。仅凭没有绘图编号不能断定分析免费。禁止改增量、迁移、改用备用模型或手填分析绕过核对。核实结果或明确接受重复收费风险后，按指南逐项准备恢复，执行另需授权。
-
 基于 Python LangGraph 的电商竞品图复刻 MCP，通过本地 stdio 提供输入准备、生成、恢复、验收和单图修订。
 原始竞品图决定构图、关键对象与互动关系；用户产品图与有来源的增量适配产品文案和品牌主题。
 默认沿用参考图艺术风格，允许不改变主旨的小幅创意差异。未知提交不自动重复绘图。
 
 ## 安装与使用
 
-[使用手册](MANUAL.md)适用于 Windows 正式版 [v0.1.12](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.12)。成员无需登录 GitHub 或安装 GitHub CLI。受管安装和升级的联网要求见[下载](MANUAL.md#下载)。
+[使用手册](MANUAL.md)适用于 Windows 正式版 [v0.1.12](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.12)。成员无需登录 GitHub 或安装 GitHub CLI。当前正式入口和候选 Windows 包的适用限制见[下载](MANUAL.md#下载)。
 
 [安装](MANUAL.md#安装) · [配置](MANUAL.md#配置) · [升级](MANUAL.md#升级) · [维护与恢复](MANUAL.md#维护) · [首次使用](MANUAL.md#使用)
 
@@ -20,21 +14,12 @@
 
 ## 任务级工作区
 
-v0.1.7新增代理兼容：默认 `--proxy-mode environment`，保留HTTP/HTTPS/ALL代理与NO_PROXY绕过规则，在本客户端兼容合法的方括号IPv6条目，不修改进程或用户环境。仅需直连时由操作者显式加 `--proxy-mode direct`，忽略代理但继续使用CA环境并校验证书；不自动降级直连。规则见[网络兼容说明](docs/NETWORK-COMPATIBILITY.md)。
-
-消费端 Agent 从[使用手册](docs/guidebook-of-ecommerce-image-replicator-mcp.md)开始，按“阶段→诊断→修改位置→恢复入口”处理问题。可复制入口在[output-docs](output-docs/AGENTS.md)：AGENTS.md / CLAUDE.md / CONVENTIONS.md 均相对链接到随包交付的 docs 手册，复制时保留该目录。
-
-v0.1.6新增 `preflight_run` 和 `prepare_analysis_recovery`（v0.1.5没有）：逐图预检文本替换、查看成功缓存及安全错误位置，并仅为未提交的失败图准备关联恢复任务。成功图和原任务保留，准备不执行；分析和绘图仍需单独授权execute。不要把分析失败交给需要已有成图的prepare_revision，也不要通过编辑磁盘文件假定旧冻结任务已更新。
-
-启动不再必须传 `--workspace`。Agent 在 `inspect_inputs` / `prepare_run` 中提供当前项目的绝对目录，
-后续以返回的 `run_id` 生成、查询、验收、修订与恢复。不同项目独立日志、checkpoint、输出和执行锁。
-目录不会随Agent当前项目自动改变；Agent须明确提供目录。任务绑定用于同账号路由，不是多用户权限沙箱。
-
-旧 `--workspace` 配置与 `thread_id` 继续兼容；任务模式通过 `import_run` 绑定已有任务。
-升级保留安装根私有 `.env`、状态目录的 `.replicator`，以及各业务目录的 `.replicator` 和 `artifacts`；不自动迁移旧任务。
-详见[任务级工作区](docs/TASK-WORKSPACES.md)及[使用手册](MANUAL.md)。
+每个项目使用独立目录。授权前核对数据外发和费用，任务结果未知时先查原 `run_id`，避免重复收费。详见 [Agent 使用指南](docs/guidebook-of-ecommerce-image-replicator-mcp.md)、[消费端指令](output-docs/AGENTS.md)及[网络兼容说明](docs/NETWORK-COMPATIBILITY.md)。
 
 ## 相关资料
+
+- [任务级工作区](docs/TASK-WORKSPACES.md) · [Host 模板](docs/hosts) · [Host 交付记录](docs/HOST-CONFIG-VALIDATION.md)
+- [运行限制](docs/OPERATIONAL-LIMITS.md) · [Windows 路径检查](docs/WINDOWS-PATH-FIX.md) · [后台执行诊断](docs/BACKGROUND-EXECUTION.md)
 
 - [保留验证](docs/UPGRADE-PRESERVATION.md)：Windows隔离验证v0.1.1→v0.1.2→v0.1.1，原文件内容/ACL及任务记录保留，未重复提交。
 - [工作流契约](docs/WORKFLOW.md)与[复刻契约](docs/DESIGN-V2.md)：输入及验收边界。
@@ -48,33 +33,3 @@ if ($LASTEXITCODE -ne 0) { throw '锁定安装失败' }
 uv run --no-sync python scripts/check.py
 if ($LASTEXITCODE -ne 0) { throw '本地质量检查失败' }
 ```
-
-SDK锁定MCP Python 2.3.0，协议测试为2026-07-28 discover流程。已验证DSH Desktop 0.2.1-rc.2宿主派生的初始化；完整Host业务与旧协议兼容另计。
-v0.1.2已修复旧v0.1.1的serverInfo展示版本问题，旧发布附件保持不变；旧运行目录ACL仍不自动修复。
-
-Host模板见 [docs/hosts](docs/hosts)，包含Cherry Studio、Codex、Claude Code、Claude-3p及DSH。
-DSH区分web/desktop/multica的加载方式；desktop由App启动，不能用npm CLI代替。
-v0.1.3发布包含三份消费端指南；旧v0.1.2服务需按升级流程更新，不能仅复制新指南改变服务行为。
-核对来源与验证范围见[Host交付记录](docs/HOST-CONFIG-VALIDATION.md)。
-
-v0.1.3另将输入/下载大小、下载域名名单、轮询/HTTP超时和新任务并发/修订额度改为默认不限制、显式设置才生效。
-业务文本长度上限已移除；完整检查清单与保留的校验见[运行限制审计](docs/OPERATIONAL-LIMITS.md)。旧任务已冻结额度继续有效。
-
-v0.1.4已修复Windows并发准备图片的路径包含检查误拒绝。升级并重启当前MCP后，沿原run_id查询与恢复，不重建任务；unknown先核查原供应商task_id。真实越界、junction或权限错误仍拒绝，见[根因与恢复边界](docs/WINDOWS-PATH-FIX.md)。
-
-v0.1.5已修复v0.1.4后台Provider初始化异常未落盘、任务注册未清理的缺口。初始化失败可见blocked/phase，修正已确认问题或更新并重启实际服务后沿原run_id恢复，保留receipt和成功产物。消费端具体触发原因仍须脱敏stderr确认，排查边界见[后台执行诊断](docs/BACKGROUND-EXECUTION.md)。
-
->
-**v0.1.8 逐图恢复顺序**
-
-若旧记录只保留部分成员信息，切换令牌上限后可能无法确认分析类型。保留原配置和任务号，先做离线核对。历史绑定丢失时，已记录的任务号仍可能属于其他图。即使状态为 `new`，历史中存在成功、未决或矛盾记录也应暂停。
-
-若父任务提示 `missing_image_receipt`，记录 `conflict_thread_id` 和 `conflict_index`（从 0 开始），用已知的原 `run_id` 查询。可查询不代表可以继续执行。不要把内部线程号当作 `run_id`，也不要换请求号重建任务。向维护者提供错误码和原定位，其他无冲突图片可独立处理。
-
-1. 在原工作区用原 `run_id` 调用 `get_run` 和 `preflight_run`。按 `image_id` 核对原因、原操作和 `recovery_action`。保留已成功图。旧 2.5 未提交图即使显示 `blocked`，也仅在明确提示可迁移时准备 2.6 子任务。
-2. 迁移会保留可核实的原分析证据。切换令牌上限后先离线预检，已成功或核实的文字不重复请求。六次失败不会因换配置自动清零。只有确认要重试的失败项才列入 `retry_kinds`。未决项先核实对应 `attempt_id`，单独确认重复计费风险后才可选择重试。
-3. 即使没有成品，历史任务号仍须与操作键相符。`new` 回执带空任务号或空结果也须暂停。只沿有效 `recovery_run_id` 继续，同参数重入沿用原 `request_id`。父子关联缺失或相互矛盾时停止该图，向维护者报告原任务、图号和错误码。勿补写数据库、直接下载或换号重提。准备不会自动执行，执行前核对授权范围。
-
-> v0.1.8 遇到 `unverified_analysis_history` 时，请操作者恢复原令牌上限后离线预检。遇到 `missing_image_receipt`（含空关联和无效回执）、`legacy_receipt_conflict` 或 `legacy_receipt_unverified` 时，按原图核对操作和任务号，禁止按尺寸或顺序认领结果。遇到 `broken_recovery_link` 时暂停该图，保留原 run_id 和 image_id，核对恢复目标与原工作区。其他可独立核实的图仍可查询。不要换模型、改 request_id 或新建任务绕过。
-
-v0.1.8 恢复保护会在发送前一并保存分析意图、原分析键和批次成员，确认成功或确定失败后原子解除未决状态。切换令牌上限或并发前保留原工作区及任务记录。旧任务关联损坏或回执归属冲突时只暂停受影响的图片。先用 `preflight_run` 核对原操作，禁止通过重新冻结、换模型或回滚绕过。

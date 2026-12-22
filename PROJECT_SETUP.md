@@ -26,19 +26,11 @@ Agent 接到首次初始化任务后，在 `feature/project-setup` 适配业务�
 
 ### 完整交付与存量迁移
 
-#### 本仓库的模板核对记录 · 2026-12-18
-
-本项目为存量迁移。GitHub 显示项目创建于 2026-10-26，未登记生成模板。完整历史的唯一根提交 `5359de25c7541f4ad20668700567026ace1925f5` 仅有 LICENSE 和 README.md。私有模板 `tsyecommercialdesigner-cloud/mcp-server-template` 创建于 2026-12-18，无法从项目初始快照反推本次导入版本。
-
-逐一对比模板 main 的 7 个提交。按 LF 统一工作区换行后，迁移时的公共文件和适配前的七份 CI 文件及本指南共 30 份，与模板提交 `aa165b9658ed5d976c196a7073a866df1419d543c33da0ca5785f3e72550cf34` 的 Git SHA-256 文件对象匹配。AGENTS.md 和 CLAUDE.md 沿用项目定制。该提交供本次导入差异比对使用。
-
-本地保留了项目的忽略规则、分层检查、合并队列、发行证据和受控发布。远端 dev 与 main 仍使用经典保护，要求 GitHub Actions 的 quality，零额外审批。现有保护未开启最新基线要求，本地 Rulesets 另限定普通合并。按[同步收尾规则](TEMPLATE_SYNC.md#4-验证记录与回退)，保留 `revision: null`，待远端差异与整批迁移验收完成后再登记基线。
-
 无法使用私有模板时，可从获准交付的完整项目目录建项，保留隐藏文件，排除原仓库的 `.git/`。同样从新项目的初始提交建立长期分支。后续由业务项目中的 Agent 主动检查，是否同步由项目决定。
 
-以本文件所在目录为项目根。新建项目时使用这份模板的**全部内容**，包括 `.template.json`、`TEMPLATE_SYNC.md`、`.github/`、`.gitignore`、`.codex/`、`.claude/`、`scripts/` 和 `openspec/`。只复制 `openspec/` 会遗漏工作流、规则、测试入口及 Hooks。核对实际 OpenSpec 配置与宿主信任设置，在 `AGENTS.md` 填写项目目标、技术栈和真实命令。
+以本文件所在目录为项目根。新建项目时使用这份模板的**全部内容**，包括 `.template.json`、`TEMPLATE_SYNC.md`、`.github/`、`.gitignore`、`.codex/`、`.claude/`、`.agents/`、`scripts/` 和 `openspec/`。只复制 `openspec/` 会遗漏工作流、规则、测试入口及 Hooks。核对实际 OpenSpec 配置与宿主信任设置，在 `AGENTS.md` 填写项目目标、技术栈和真实命令。
 
-旧项目尚无主动检查指引时，首次由维护者或受托 Agent 从获准模板读取[同步指南](TEMPLATE_SYNC.md)，先核实历史来源与基线，再按差异引入指南和 `AGENTS.md`、`CLAUDE.md` 中的检查要求。保留项目已有指令。模板仓库更新不会改写已创建的项目。
+旧项目尚无主动检查指引时，首次由维护者或受托 Agent 从获准模板读取[同步指南](TEMPLATE_SYNC.md)，先核实历史来源与基线，再按差异引入指南和 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 中的适用指引。保留项目已有指令。模板仓库更新不会改写已创建的项目。
 
 完成接入后，Agent 在开始新 OpenSpec 变更、收到检查或同步请求、准备正式发布时执行[主动检查](TEMPLATE_SYNC.md#主动检查)。先报告差异，获准后在 `feature/sync-template` 三方合并，单独送审。按下表核对工作流、脚本和规则，保留项目测试、权限限制和自定义逻辑。冲突先请维护者确认，仍有未处理差异时保留原基线。
 
@@ -50,16 +42,30 @@ Agent 接到首次初始化任务后，在 `feature/project-setup` 适配业务�
 | [.github/workflows/release.yml](.github/workflows/release.yml) | 仅授权发布前从 `main` 手动发起 `release-quality` |
 | [scripts/ci/dev.ps1](scripts/ci/dev.ps1) | `prepare`、`unit`、`component` |
 | [scripts/ci/main.ps1](scripts/ci/main.ps1) | `toolchain`、`contract`、`integration` |
-| [scripts/ci/release.ps1](scripts/ci/release.ps1) | `preflight`、`build`、`e2e`、`regression` |
+| [scripts/ci/release.ps1](scripts/ci/release.ps1) | `full`（独立端到端与全量回归）、`build`、`install` |
 | [.github/rulesets/dev.json](.github/rulesets/dev.json) | 仅匹配 `refs/heads/dev` |
 | [.github/rulesets/main.json](.github/rulesets/main.json) | 仅匹配 `refs/heads/main` |
 
+### Agy CLI 工作区规则
+
+在独立项目根启动 `agy`。[工作区发现规则](https://antigravity.google/docs/customization-discovery/#workspace-folders-and-parent-directories)从启动目录和显式添加的目录向上查到各自的仓库根。打开父仓库不会自动加载下层模板，直接在嵌套模板中启动则可能同时加载父级规则。验证模板时使用独立仓库。
+
+若接入 Agy，可将 [AGENTS.md](AGENTS.md) 和 `GEMINI.md` 并列放在根目录。前者维护公共约定，后者只补充 Agy 操作要点。两者均无需 YAML 文件头。[官方规则说明](https://antigravity.google/docs/rules/#managing-rules-in-antigravity-cli)也支持将入口放在 `.agents/` 下，或在 `.agents/rules/*.md` 直接放置带有效 `trigger` 文件头的模块。规则会累加，不要重复部署同一内容或依赖加载顺序覆盖冲突。个人 `~/.gemini/` 规则留在本机。
+
+接入或更新后新开会话，用 [`/context`](https://antigravity.google/docs/cli/commands/context/) 查看 **System files** 中两个入口的实际路径。让主会话说明本项目的默认合并目标和发布授权边界，核对是否与公共约定一致。路径缺失或结论冲突时，先检查工作区、上级及个人规则，核实前暂停受影响的操作。
+
+按实际使用的宿主分别验收 Antigravity App 和 CLI 的[写入 Hook](.agents/hooks.json)。审阅脚本后，按[Skill 指南](openspec/specs/skill-writing/guide.md#1-写入与校验)准备 Python 环境，在 `AGENTS.md` 填入真实手册校验命令。App 在本地受信项目中打开独立工作区，确认宿主实际使用的 Python 和依赖。CLI 在项目根重启 `agy`，用 `/hooks` 核对 `writing-guards` 的两个事件与两个脚本。
+
+在隔离副本用 `write_file`、`edit_file` 分别检查写前辅助事件和 `PostToolUse` 反馈。即使写前提示不可见，写后也能据两份规范路径补读。验证根手册及本地副本的显式校验、无效 Skill 的诊断与 Agent 修正后复验、合规文件不重写和无关文件静默。核实原始工具输出仍可见。按[工程指南](openspec/specs/engineering-practices/guide.md#手册写入-hook-的接入与验收)记录覆盖缺口，验证显式校验路径。仅发现配置不能证明实际触发。
+
 ## 2. 接入真实测试
 
-本仓库沿用已有 SHA-1 格式。两个 PR 入口共用 [pr.ps1](scripts/ci/pr.ps1)，通过 [check.py](scripts/check.py) 生成当次 JUnit 与分组摘要。每组必须实际执行且通过。CI 先执行 `uv sync --locked`，常规 main 候选另在干净环境复验工具链。本地请先用 `uv sync --locked` 准备开发环境，脚本检查锁文件和已安装依赖后运行当前层。
+本项目 dev 和 main 入口共用 `pr.ps1` 与 `check.py`，第三层干净安装由 CI 常规范围单独调度。同步模板时不要引入未配置占位或删除必需检查。保留退出码传播、首个关键失败即停止和本步摘要。按实际技术栈选用 [Python 实践](openspec/specs/python-practices/guide.md#python-工具链安装验收)或 [TypeScript 与 JavaScript 实践](openspec/specs/typescript-practices/guide.md#nodejs-工具链安装验收)。每组测试向 `$Report` 写入本次 JUnit XML，或提供等效的原生报告校验。拒绝空套件、旧报告和跳过的必需项。
 
 - 明确启动方式、传输、工具及资源边界。第二层隔离外部依赖，第三层通过真实客户端验证初始化、协议发现、参数契约和调用。提供内置 Skills 时核对同版分发与宿主加载。
 - 按[维护风险](openspec/specs/engineering-practices/guide.md#按项目风险分级的软件维护与简化交付机制)选择整包替换、版本目录切换或自包含独立工具。发布前使用同批应用包、适用工具和隔离数据，按本级来源范围验收安装、更新、安全失败和离线恢复至实际原版。
+
+在 `AGENTS.md` 填写[手册校验](openspec/specs/manual-writing/guide.md#手册写入与校验)的实际命令及本地目标路径用法。合并 `/.local/manuals/` 忽略规则，在现有构建与发布验收入口落实[发行排除](openspec/specs/engineering-practices/guide.md#本地实施副本与发行排除)。检查无本地副本也能验收，有模拟副本时不会进入 Git、产物或上传内容。
 
 在已确认测试资源隔离的环境中，使用 PowerShell 7.4+ 从根目录按需选择一个入口。检查控制台、退出码和两组实际测试数。`main.ps1` 的工具链安装和依赖复现属于第三层集成验收。详见[脚本适配与本地验证](openspec/specs/engineering-practices/guide.md#脚本适配与本地验证)。
 
@@ -73,6 +79,14 @@ pwsh -NoProfile -File ./scripts/ci/main.ps1
 
 本地通过不能替代远端 PR 结果。初始化时不得启动 `release.ps1` 或伪造工作流上下文来验证第四层。
 
+## 首次适配与日常交付
+
+从首次适配起遵守[两阶段合并、独立授权发布](openspec/specs/git-collaboration/guide.md#交付授权范围)。检查以下三种指令的处理结果，无须为演示创建额外 PR 或触发发布。
+
+- 只要求发 PR 时，默认向 `dev` 送审。要求日常合并时，在本层通过并合入 `dev` 后停止。
+- 明确要求推进到 `main` 时才汇总累计变更并发起第二个 PR。尚未获准时将第三层和未核实的 `main` 保护如实标为待验证，后续在真实 PR 上完成核验。配置规则的权限不包含发起或合并 PR。
+- 合入 `main` 后不自动启动发布验收或发布。分别核实候选、发布验收和正式放行范围。
+
 ## 3. 验证两条 PR 路径
 
 先核对目标仓库、Actions 可用性、默认分支、`dev` 和 `main`、现有工作流及组织规则。创建远端仓库、推送、合并、改权限或启用规则均须有相应授权。首轮验证保留已有保护，禁止直接推送 `dev` 或 `main`。
@@ -84,7 +98,7 @@ pwsh -NoProfile -File ./scripts/ci/main.ps1
 | 3 · `dev → main` PR | 只运行契约与集成测试。默认使用普通 merge commit 保留祖先关系 |
 | 4 · 授权发布前 | 仅此时运行端到端与独立发现的全量回归，核验最终发行物 |
 
-先用真实 PR 验证第二层，按下一节确认 `dev` 门禁并取得合并授权后合入。再用 `dev → main` PR 验证第三层，同样在合入前确认 `main` 门禁。检查 `.github/workflows/ci.yml`、`pull_request` 事件、源提交、目标基线、受测候选及 `quality` 的实际步骤。仅接受 `success`，候选或基线变更须重新核验。合并后推送和标签推送均不触发 CI。规则套用后复验失败阻断和修复放行，保留 PR 与运行链接。
+先用真实 PR 验证第二层，按下一节确认 `dev` 门禁并取得合并授权后合入。获准推进后再用 `dev → main` PR 验证第三层，同样在合入前确认 `main` 门禁。检查 `.github/workflows/ci.yml`、`pull_request` 事件、源提交、目标基线、受测候选及 `quality` 的实际步骤。仅接受 `success`，候选或基线变更须重新核验。合并后推送和标签推送均不触发 CI。规则套用后复验失败阻断和修复放行，保留 PR 与运行链接。
 
 ## 4. 核实 GitHub 端的合并门禁
 
@@ -95,7 +109,7 @@ pwsh -NoProfile -File ./scripts/ci/main.ps1
 | 阶段 | 写入前必须通过的真实 PR | 合入前核验 |
 | --- | --- | --- |
 | 先配置 `dev` | `feature/project-setup → dev` 当前候选的 `quality` 仅运行单元和组件测试并成功 | 复用或配置 `dev.json` 对应规则，验证 `dev` 有效保护，评审通过并获授权后合入 |
-| 再配置 `main` | 上一阶段合入后发起 `dev → main`，当前候选的 `quality` 仅运行契约和集成测试并成功 | 复用或配置 `main.json` 对应规则，验证 `main` 有效保护，评审通过并获授权后合入 |
+| 再配置 `main` | 上一阶段合入且明确获准推进后发起 `dev → main`，当前候选的 `quality` 仅运行契约和集成测试并成功 | 复用或配置 `main.json` 对应规则，验证 `main` 有效保护，评审通过并获授权后合入 |
 
 每次只处理当前目标分支。首次绑定前确认该分支近 7 天内有成功的 `quality` 记录。本次 PR 尚未通过时保留原有保护并等待，不得用旧运行或手动检查替代。初始化不触发端到端或全量回归，禁止把 `release-quality` 设为合并条件。
 
@@ -103,10 +117,10 @@ pwsh -NoProfile -File ./scripts/ci/main.ps1
 
 先核对项目远端、GitHub 主机、所有者、可见性、目标分支和当前身份。只在获授权的业务仓库操作，排除模板仓库和规范维护仓库。确认有管理规则的权限，细粒度令牌写入需仓库 `Administration: write`。在可信维护环境执行，凭据不得写入文件、日志或 PR 工作流。逐条检查退出码，任一步失败即停。
 
-在项目根目录执行。确认当前仓库为下方目标。`$Branch` 取当前阶段的 `dev` 或 `main`。先只读检查仓库、组织继承规则与现有分支保护，按来源、覆盖范围和实际约束判断，不能仅凭名称决定是否创建。
+在项目根目录执行。用已核实的仓库全名替换 `OWNER/REPO`。`$Branch` 取当前阶段的 `dev` 或 `main`。先只读检查仓库、组织继承规则与现有分支保护，按来源、覆盖范围和实际约束判断，不能仅凭名称决定是否创建。
 
 ```powershell
-$Repo = 'tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
+$Repo = 'OWNER/REPO'
 $Branch = 'dev'
 gh auth status --hostname github.com
 gh api --hostname github.com "repos/$Repo" --jq '{full_name,visibility,default_branch,permissions}'
@@ -148,6 +162,4 @@ gh ruleset check $Branch --repo "github.com/$Repo"
 
 公共工作流和 CI 脚本长期兼容两种 Git 对象格式。按项目实际格式校验，`sha1` 使用 40 位、`sha256` 使用 64 位小写十六进制提交 ID。使用支持该格式的 Git 与检出 Action。按[发布资格核验](openspec/specs/engineering-practices/guide.md#3-发布资格和手册回填)核对本项目的完整提交，不能沿用模板仓库的提交号。发行物仍使用 SHA-256 摘要。
 
-本项目从 `main` 手动发起 [Release](.github/workflows/release.yml)，输入 `tag`、实际合并提交 `target_sha` 和第三层运行编号 `candidate_run_id`。沿用项目的候选清单和作业摘要，同时支持普通 PR 和合并队列。两个分支的本地规则都限定普通合并提交，以便核对父提交。规则文件仅供审阅和授权导入。
-
-默认仅运行只读验收。首次验收确认 `release-quality` 和冻结附件摘要。获准创建草稿或公开发布时，按[发布流程](docs/CI-CD.md)选择对应参数。
+`main` 为稳定发布候选。获授权后才在默认分支已有 `release.yml` 的仓库从 `main` 发起发布验收，输入 `tag`、实际合并提交 `target_sha` 和合入前成功的第三层 `candidate_run_id` 与 `candidate_attempt`，默认仅执行 `validate`，写入动作见[第四层与恢复](docs/CI-CD.md#第四层与恢复)。按[历史核验流程](openspec/specs/git-collaboration/guide.md#合并前核验与发布历史核验)同步接入两份工作流，核实第三层原件和保留期。修改证据格式或必需步骤名时同步适配核验器和回放测试。复核 `release-quality` 和同批附件摘要，取得单独授权后才可正式发布。
