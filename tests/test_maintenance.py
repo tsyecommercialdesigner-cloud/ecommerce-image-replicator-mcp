@@ -29,6 +29,29 @@ smoke = load("smoke")
 candidate = load("verify_candidate_install")
 
 
+@pytest.mark.integration
+def test_zip_check_preserves_smoke_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(candidate, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["verify_candidate_install.py", str(tmp_path)])
+    monkeypatch.setenv("UV_CACHE_DIR", "")
+    monkeypatch.setattr(candidate, "check_archive", lambda *a: None)
+    monkeypatch.setattr(candidate, "check_windows_contents", lambda z: None)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: None)
+    files = {"pyproject.toml": b'[project]\nversion="0.1.13"\n', "uv.lock": b"lock"}
+    hashes = {name: candidate.vr["digest"](data) for name, data in files.items()}
+    monkeypatch.setitem(candidate.vr, "managed", lambda _: hashes)
+    with zipfile.ZipFile(tmp_path / candidate.vr["windows_name"]("v0.1.13"), "w") as z:
+        for name, data in files.items():
+            (tmp_path / name).write_bytes(data)
+            z.writestr(name, data)
+    for suffix in ("-py3-none-any.whl", ".tar.gz"):
+        (tmp_path / ("ecommerce_image_replicator_mcp-0.1.13" + suffix)).write_bytes(b"fixture")
+    calls = []
+    monkeypatch.setattr(candidate, "call", lambda *a, **kw: calls.append(a))
+    candidate.main()
+    assert [a[-1] for a in calls if "--expected-version" in a] == ["0.1.13", "0.1.13"]
+
+
 @pytest.fixture
 def repo(tmp_path):
     p = tmp_path / "test clone"

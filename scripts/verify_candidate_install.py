@@ -113,9 +113,9 @@ def main():
     items = vr["packages"](tag, files)
     (wheel,) = args.directory.glob("*.whl")
     (source,) = args.directory.glob("*.tar.gz")
-    expected = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
+    version = tag[1:]
     for package in (wheel, source):
-        check_archive(package, expected)
+        check_archive(package, version)
     if vr["windows_required"](tag):
         # Both platforms check the wheel and lock inside the same archive.
         managed = vr["managed"](files)
@@ -162,7 +162,7 @@ def main():
                 "--project-root",
                 temp,
                 "--expected-version",
-                expected,
+                version,
                 cwd=temp,
             )
     finally:
