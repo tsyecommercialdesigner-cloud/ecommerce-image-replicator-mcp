@@ -119,3 +119,6 @@ Desktop.ini
 /prompts/
 /references/
 /test_example/
+
+# Per-release operator notes stay on the implementation machine.
+/.local/manuals/

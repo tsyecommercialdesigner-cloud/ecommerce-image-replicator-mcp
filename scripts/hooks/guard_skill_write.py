@@ -145,37 +145,80 @@ def targets(tool, args):
                 yield path, moved or action == "Delete File"
 
 
+def feedback(phase, cwd, entries):
+    files, removed = set(), set()
+    for raw, deletion in entries:
+        path = Path(os.path.abspath(cwd / raw))
+        if path.name.casefold() == "skill.md" and path.is_relative_to(ROOT):
+            (removed if deletion else files).add(path)
+    removed -= files
+    if not (files or removed):
+        return "", False
+    if phase == "PreToolUse":
+        return (
+            f"写入 SKILL.md 可先查阅本项目 {SPEC}/spec.md 和 {SPEC}/guide.md。"
+            "核对触发条件、资源、执行与权限边界。写后校验并复核行为。"
+        ), False
+    messages, failed = check(files)
+    if removed:
+        messages.append(
+            "移除或改名，核实意图、原路径引用、交付清单和注册，不自动重建："
+            + "、".join(str(p.relative_to(ROOT)) for p in sorted(removed))
+        )
+    if failed:
+        messages.append("写入未撤销。校验失败时暂停交付。")
+    messages.append(
+        f"写后复核时，若未完整阅读或上下文失效，立即补读 {SPEC}/spec.md 和 {SPEC}/guide.md。"
+        "结构检查不覆盖行为，另核对触发、资源、权限和失败路径。"
+        "主动纠正授权范围内的明确偏差，修正后按 AGENTS.md 对受影响入口显式复验。"
+        "符合规范不重写，受阻或无进展时停止并报告。"
+    )
+    return "\n".join(messages), failed
+
+
+def agy_hook(event):
+    phase = event.get("hookEventName")
+    if phase not in ("PreToolUse", "PostToolUse") or event.get("error"):
+        return {}
+    match event.get("toolCall"):
+        case {"name": "write_file" | "edit_file", "args": {"Path": str(path)}}:
+            cwd = event.get("cwd")
+            if not path or not (
+                Path(path).is_absolute() or (isinstance(cwd, str) and Path(cwd).is_absolute())
+            ):
+                return {}
+        case _:
+            return {}
+    message, _ = feedback(phase, Path(cwd or ROOT), [(path, False)])
+    if not message:
+        return {}
+    if phase == "PreToolUse":
+        return {"decision": "allow", "reason": message}
+    # Agy ignores nonzero exits. Append diagnostics without discarding the tool result.
+    if isinstance(event.get("result"), str):
+        return {"overwriteResult": event["result"] + "\n" + message}
+    return {}
+
+
 def hook(event):
+    if "hookEventName" in event:
+        print(json.dumps(agy_hook(event)))
+        return 0
     phase = event.get("hook_event_name")
     args = event.get("tool_input")
     if phase not in ("PreToolUse", "PostToolUse") or not isinstance(args, dict):
         return 0
     cwd = ROOT / (event.get("cwd") or ".")
-    files, removed = set(), set()
-    for raw, deletion in targets(event.get("tool_name"), args):
-        path = Path(os.path.abspath(cwd / raw))
-        if path.name.casefold() == "skill.md" and path.is_relative_to(ROOT):
-            (removed if deletion else files).add(path)
-    if not (files or removed):
-        return 0
-    if phase == "PreToolUse":
-        message = (
-            f"写入 SKILL.md 前完整阅读本项目 {SPEC}/spec.md 和 {SPEC}/guide.md。"
-            "核对触发条件、资源、执行与权限边界。写后校验并复核行为。"
-        )
-    else:
-        messages, failed = check(files)
-        if removed:
-            messages.append("涉及移除或改名，请复核原路径引用、交付清单和注册。")
-        if failed:
-            print(
-                "\n".join(messages + ["请修复后按 AGENTS.md 复验，写入未撤销。"]), file=sys.stderr
+    message, failed = feedback(phase, cwd, targets(event.get("tool_name"), args))
+    if failed:
+        print(message, file=sys.stderr)
+        return 2
+    if message:
+        print(
+            json.dumps(
+                {"hookSpecificOutput": {"hookEventName": phase, "additionalContext": message}}
             )
-            return 2
-        message = "\n".join(messages + ["提交前另验技能选择、权限和失败路径。"])
-    print(
-        json.dumps({"hookSpecificOutput": {"hookEventName": phase, "additionalContext": message}})
-    )
+        )
     return 0
 
 

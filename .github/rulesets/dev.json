@@ -1,5 +1,5 @@
 {
-  "name": "ecommerce-image-replicator-mcp / dev / Require PR and quality",
+  "name": "dev - Require PR and quality",
   "target": "branch",
   "enforcement": "active",
   "bypass_actors": [],

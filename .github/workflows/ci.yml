@@ -106,7 +106,9 @@ jobs:
           results = data["categories"]
           if set(results) != groups or any(r["tests"] <= 0 or r["exit"] for r in results.values()):
               sys.exit(1)
-          if (data["tests"]<=0 or data["sha"]!=os.environ["GITHUB_SHA"]
+          if (data["run"]!=os.getenv("GITHUB_RUN_ID") or data["attempt"]!=os.getenv("GITHUB_RUN_ATTEMPT")
+              or data["os"]!=sys.platform or data["tests"]!=sum(r["tests"] for r in results.values())
+              or data["tests"]<=0 or data["sha"]!=os.environ["GITHUB_SHA"]
               or data["level"]!=level or data["scope"]!=os.environ["SCOPE"]
               or not data["steps"] or any(s["exit"] for s in data["steps"])):
               sys.exit(1)

@@ -83,7 +83,7 @@ async def main():
     assert len(state["posts"]) == 2
     receipts = sorted(record["task_id"] for _, record in service.journal.records("image"))
     assert receipts == ["fixture_1", "fixture_2"]
-    args = ["-m", "image_replicator", "--project-root", str(installation)]
+    args = ["-I", "-B", "-m", "image_replicator", "--project-root", str(installation)]
     if phase != "upgrade":
         args += ["--workspace", str(workspace)]
     params = StdioServerParameters(command=sys.executable, args=args, cwd=str(evidence))

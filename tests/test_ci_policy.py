@@ -247,7 +247,9 @@ def test_same_tree_advance_needs_live_check(tmp_path, monkeypatch):
                 merged=False,
                 merge_commit_sha=head,
                 base=pr["base"],
-                head=dict(ref="dev", sha=git("rev-parse", "refs/heads/dev")),
+                head=dict(
+                    ref="dev", repo={"full_name": vr.REPO}, sha=git("rev-parse", "refs/heads/dev")
+                ),
             )
         assert key == "commits/" + head
         return dict(
@@ -255,18 +257,20 @@ def test_same_tree_advance_needs_live_check(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(vr, "request", request)
-    vr.verify_current(plan, {})
+    run = {"head_branch": "dev"}
+    vr.verify_current(plan, run)
     for branch, old in [("main", base), ("dev", source)]:
         git("update-ref", "refs/heads/" + branch, commit("advance", old))
         assert policy.plan("pull_request", event, "refs/pull/12/merge", head)["head"] == head
         with pytest.raises(ValueError):
-            vr.verify_current(plan, {})
+            vr.verify_current(plan, run)
         git("update-ref", "refs/heads/" + branch, old)
-        vr.verify_current(plan, {})
+        vr.verify_current(plan, run)
 
 
-def test_pr_merge_inputs(monkeypatch):
-    base, source, merge = "a" * 40, "b" * 40, "c" * 40
+@pytest.mark.parametrize("size", [40, 64])
+def test_pr_merge_inputs(monkeypatch, size):
+    base, source, merge = "a" * size, "b" * size, "c" * size
     monkeypatch.setattr(policy, "git", lambda op, *_: f"{base} {source}" if op == "show" else merge)
     monkeypatch.setattr(policy, "changed", lambda *_: ["src/module.py"])
     pr = dict(base=dict(ref="main", sha=base), head=dict(sha=source, ref="dev"))
@@ -403,7 +407,7 @@ def test_incomplete_diff(monkeypatch):
     assert policy.changed("a" * 40) == []
 
 
-@pytest.mark.parametrize("fault", ["missing", "zero", "failed", "ok"])
+@pytest.mark.parametrize("fault", ["missing", "zero", "failed", "stale", "platform", "ok"])
 def test_each_category_required(tmp_path, monkeypatch, fault):
     import json
 
@@ -421,7 +425,15 @@ def test_each_category_required(tmp_path, monkeypatch, fault):
     if fault != "missing":
         groups["component"] = {"tests": 0 if fault == "zero" else 1, "exit": int(fault == "failed")}
     data = dict(
-        categories=groups, steps=[{"exit": 0}], tests=7, sha="sha", level="dev", scope="docs"
+        run=os.getenv("GITHUB_RUN_ID"),
+        attempt="invalid" if fault == "stale" else os.getenv("GITHUB_RUN_ATTEMPT"),
+        os="other" if fault == "platform" else sys.platform,
+        categories=groups,
+        steps=[{"exit": 0}],
+        tests=8,
+        sha="sha",
+        level="dev",
+        scope="docs",
     )
     (reports / "dev.json").write_text(json.dumps(data))
     assert bool(subprocess.run([sys.executable, "-c", code]).returncode) == (fault != "ok")
@@ -466,11 +478,12 @@ def test_plan_inputs(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     v = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
     a, b, c, d, e = [x * 40 for x in "abcde"]
-    p = dict(level="main", event="merge_group", base=a, head=e)
+    p = dict(level="main", scope="docs", event="merge_group", base=a, head=e)
     monkeypatch.setattr(
         policy, "git", lambda op, *args: f"{e} {c} {d}\n{c} {a} {b}" if op == "rev-list" else d
     )
     plan = policy.candidate_plan(p, {})
+    assert plan["scope"] == "docs"
     assert plan["sources"] == [b, d]
     raw = v["canonical"](plan)
     assert raw == v["canonical"](dict(reversed(list(plan.items()))))
@@ -480,3 +493,18 @@ def test_plan_inputs(tmp_path, monkeypatch):
     text = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "checks ${{ matrix.os }} ${{ needs.plan.outputs.digest }}" in text
     assert "name: quality" in text
+
+
+@pytest.mark.parametrize("level", ["dev", "main"])
+def test_wrapper_failure_outside_repository(tmp_path, level):
+    scripts = tmp_path / "scripts/ci"
+    scripts.mkdir(parents=True)
+    shutil.copy(ROOT / f"scripts/ci/{level}.ps1", scripts)
+    (scripts / "pr.ps1").write_text("param($Level)\nWrite-Output $Level\nexit 19")
+    p = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(scripts / f"{level}.ps1")],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+    )
+    assert p.returncode == 19 and p.stdout.strip() == level

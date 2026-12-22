@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -812,7 +813,16 @@ def test_private_config_layers(repo, layer, capsys):
 @pytest.mark.parametrize("wheel", [True, False])
 @pytest.mark.parametrize(
     "name",
-    [".env.local", ".env.backup", "auth.local.json", ".env.example", "filled", "normal.json"],
+    [
+        ".env.local",
+        ".env.backup",
+        "auth.local.json",
+        ".env.example",
+        "filled",
+        "normal.json",
+        ".local/manuals/v1.0.0/MANUAL.md",
+        "backups/record.json",
+    ],
 )
 def test_private_package(tmp_path, wheel, name):
     import io
@@ -845,7 +855,7 @@ def test_private_package(tmp_path, wheel, name):
             candidate.check_archive(path, "0.1.10")
 
 
-@pytest.mark.parametrize("version", ["0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11"])
+@pytest.mark.parametrize("version", ["0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12"])
 def test_source_matrix(version, monkeypatch):
     sha = m.KNOWN[version]
     m.require_source(version, sha)
@@ -985,22 +995,9 @@ def test_install_and_uninstall_stop_before_writes(repo, monkeypatch):
 
 
 @pytest.mark.component
-@pytest.mark.parametrize(
-    "failure",
-    [
-        TimeoutError(),
-        KeyError("missing"),
-        KeyError("actions/runs/1/attempts/3"),
-        ValueError("mismatch"),
-        m.urllib.error.HTTPError("", 429, "rate limit", {}, None),
-        m.urllib.error.HTTPError("", 403, "rate limit", {"X-RateLimit-Remaining": "0"}, None),
-    ],
-)
-def test_install_and_upgrade_share_target_check(tmp_path, monkeypatch, failure):
-    monkeypatch.setitem(m.RELEASE, "official", lambda *args: (_ for _ in ()).throw(failure))
-    if isinstance(failure, m.urllib.error.HTTPError):
-        with pytest.raises(m.Stop, match="限流.*无须登录"):
-            m.qualify("v0.1.11", "a" * 40)
+def test_install_and_upgrade_share_target_check(tmp_path, monkeypatch):
+    monkeypatch.delenv("REPLICATOR_RELEASE_RECORD", raising=False)
+    monkeypatch.setitem(m.RELEASE, "official", lambda *args: pytest.fail("network"))
     monkeypatch.setattr(m, "ROOT", tmp_path / "tools")
     dest = tmp_path / "missing"
     with pytest.raises(m.Stop, match="正式"):
@@ -1537,3 +1534,447 @@ def test_install_trial_windows_holder(tmp_path, monkeypatch, failed, release_ear
         if child is not None and child.poll() is None:
             child.kill()
             child.communicate(timeout=10)
+
+
+@pytest.fixture
+def package(tmp_path, monkeypatch):
+    app = tmp_path / "app"
+    app.mkdir()
+    names = (
+        "uv.lock",
+        "pyproject.toml",
+        "runtime.txt",
+        "ecommerce_image_replicator_mcp-0.1.13-py3-none-any.whl",
+    )
+    for name in names:
+        (app / name).write_bytes(b"fixture")
+    pins = dict(
+        tag="v0.1.13",
+        target="a" * 40,
+        repository=m.REPO,
+        platform="windows-x86_64",
+        published="test",
+        managed={n: m.digest(app / n) for n in names},
+    )
+    m.atomic(app / m.INSTANCE, m.instance(pins))
+    monkeypatch.delenv("REPLICATOR_PREVIOUS", raising=False)
+    return app, pins
+
+
+@pytest.mark.parametrize(
+    "bad", ["source", "entry", "commit", "manifest", "version", "git", "wheel", "missing", "ok"]
+)
+def test_managed_identity(package, bad):
+    app, pins = package
+    if bad == "git":
+        (app / ".git").mkdir()
+    elif bad == "missing":
+        (app / m.INSTANCE).unlink()
+    elif bad == "wheel":
+        next(app.glob("*.whl")).write_bytes(b"changed")
+    elif bad == "ok":
+        assert m.package_files(app, pins) == set(pins["managed"]) | {m.INSTANCE}
+        return
+    else:
+        m.atomic(app / m.INSTANCE, m.instance(pins) | {bad: "unknown"})
+    with pytest.raises(m.Stop):
+        m.package_files(app, pins)
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_package_changes_never_overwritten(package, overwrite, monkeypatch):
+    app, pins = package
+    monkeypatch.setattr(m, "ROOT", app.parent / "tools")
+    (app / "uv.lock").write_bytes(b"changed")
+    opt = dict(
+        backup=str(app.parent / "backup"), workspaces=[], states=[], empty=True, overwrite=overwrite
+    )
+    with pytest.raises(m.Stop, match="RECORD_INVALID"):
+        m.package_upgrade(app, opt, {}, pins, None)
+    assert (app / "uv.lock").read_bytes() == b"changed"
+    assert not (app.parent / "backup").exists()
+
+
+@pytest.mark.parametrize("case", ["dependency", "version", "protocol", "success"])
+def test_package_probe_order(package, monkeypatch, case):
+    app, _ = package
+    python = app / ".venv/Scripts/python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    calls = []
+
+    def invoke(*args, **kw):
+        if args[1] == "sync":
+            assert "--locked" in args and "--check" in args
+            if case == "dependency":
+                raise m.Stop("dependencies")
+        if args[0] == python:
+            return "wrong" if case == "version" else "0.1.13"
+        return ""
+
+    def probe(*args):
+        calls.append(args)
+        assert args[0] == python
+        if case == "protocol":
+            raise m.Stop("protocol")
+        return dict(
+            status="passed",
+            version="0.1.13",
+            runtime="files+png+jpeg+ca+http",
+            tools=12,
+            resources=1,
+            prompts=1,
+            provider_requests=0,
+        )
+
+    monkeypatch.setattr(m, "invoke", invoke)
+    monkeypatch.setattr(m, "probe_result", probe)
+    with nullcontext() if case == "success" else pytest.raises(m.Stop):
+        m.verify_environment(app, "wheel", "0.1.13")
+    assert len(calls) == int(case in ("protocol", "success"))
+
+
+@pytest.mark.parametrize("failure", ["trial", "busy", "ok", "unknown"])
+def test_package_install_remove(package, monkeypatch, failure):
+    app, pins = package
+    pins_path = app.parent / "pins.json"
+    m.atomic(pins_path, pins)
+    monkeypatch.setenv("REPLICATOR_RELEASE_RECORD", str(pins_path))
+    monkeypatch.setattr(m, "qualify", lambda *args: None)
+    monkeypatch.setattr(m, "invoke", lambda *args: "uv 0.12.23")
+    monkeypatch.setattr(m, "exclusive", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(m, "idle", lambda *args: None)
+    monkeypatch.setattr(m, "check_access", lambda *a, **kw: m.require(failure != "busy", "busy"))
+    if failure == "trial":
+
+        def fail(path, pins):
+            assert path != app.parent / "new"
+            raise m.Stop("trial")
+
+        monkeypatch.setattr(m, "deploy", fail)
+        with pytest.raises(m.Stop):
+            m.packaged(app.parent / "new", dict(action="install"), {}, None)
+        assert not (app.parent / "new").exists()
+        return
+    (app / ".env").write_bytes(b"keep")
+    if failure == "unknown":
+        (app / ".venv").mkdir()
+        (app / ".venv/user.txt").touch()
+    with nullcontext() if failure == "ok" else pytest.raises(m.Stop):
+        m.packaged(app, dict(action="uninstall", workspaces=[], states=[]), {}, None)
+    assert (app / ".env").read_bytes() == b"keep"
+    assert (app / "uv.lock").exists() == (failure != "ok")
+
+
+@windows
+@pytest.mark.parametrize("case", ["valid", "entry", "module", "publisher", "evidence", "asset"])
+def test_external_launcher_rejects_before_start(tmp_path, case):
+    import hashlib
+
+    files = tmp_path / "files"
+    files.mkdir()
+    tools = tmp_path / "tools"
+    evidence = files / "release-evidence.json"
+    evidence.write_bytes(b"fixture")
+    archive = files / "fixture-windows.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("scripts/maintenance-entry.ps1", b"fixture")
+        z.writestr("scripts/maintenance.py", b"fixture")
+        z.writestr("scripts/diagnose.ps1", "Write-Output 'LAUNCHED'")
+        z.write(shutil.which("where.exe"), "private/pwsh/pwsh.exe")
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(tools)
+    for name in ("test.whl", "test.tar.gz"):
+        (files / name).write_bytes(b"x")
+    record = dict(
+        platform="windows-x86_64",
+        repository=m.REPO,
+        published="test",
+        target="a" * 40,
+        packages=[
+            dict(name=p.name, sha256=m.digest(p), size=p.stat().st_size)
+            for p in files.iterdir()
+            if p != evidence
+        ],
+        evidence_sha256=m.digest(evidence),
+        bootstrap_sha256=hashlib.sha256(b"fixture").hexdigest(),
+    )
+    pins = tmp_path / "record.json"
+    m.atomic(pins, record)
+    if case in ("entry", "module", "asset", "evidence"):
+        path = {
+            "entry": tools / "scripts/maintenance-entry.ps1",
+            "module": tools / "scripts/maintenance.py",
+            "evidence": evidence,
+            "asset": archive,
+        }[case]
+        path.write_bytes(b"changed")
+    command = """function Get-AuthenticodeSignature { [pscustomobject]@{Status='NotSigned'} }
+    $opts=@{}
+    if ($env:CASE -eq 'publisher'){ $opts.Publishers=@{'scripts/diagnose.ps1'='invalid'} }
+    & $env:SCRIPT -Pins $env:PINS -Files $env:FILES -Tools $env:TOOLS -Action diagnose @opts
+    exit $LASTEXITCODE"""
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", command],
+        capture_output=True,
+        env=dict(
+            os.environ,
+            SCRIPT=str(ROOT / "scripts/start_windows.ps1"),
+            PINS=str(pins),
+            FILES=str(files),
+            TOOLS=str(tools),
+            CASE=case,
+        ),
+    )
+    assert result.returncode != 0
+    if case == "valid":
+        # Harmless stand-in rejects the PowerShell flags after the verification step.
+        assert "包外检查失败".encode() not in result.stderr
+    else:
+        assert "包外检查失败".encode() in result.stderr
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "legacy",
+        "identity",
+        "missing",
+        "cache",
+        "conflict",
+        "valid",
+        "env",
+        "root_env",
+        "root",
+        "previous",
+        "cross",
+    ],
+)
+def test_package_rollback_preflight(package, monkeypatch, fault):
+    import shutil
+
+    app, pins = package
+    folder = app.parent / ("replicator-" + "f" * 32)
+    original = folder / "original"
+    shutil.copytree(app, original)
+    record = folder / "record.json"
+    data = dict(
+        format=4,
+        source=pins["target"],
+        version=pins["tag"][1:],
+        backup_id=folder.name,
+        project=str(app),
+        tool=str(m.ROOT),
+        target=pins["target"],
+        backup=str(folder),
+        names=[p.name for p in app.iterdir()],
+        old=pins,
+        states=[],
+        workspaces=[],
+        empty=True,
+        python=sys.executable,
+        cache="dependencies",
+        bundle="original.bundle",
+        data_format="unchanged",
+        verified=True,
+        stage="complete",
+        files={},
+        hashes={p.name: m.digest(p) for p in app.iterdir()},
+    )
+    monkeypatch.setattr(m, "acl", lambda *args: "fixture")
+    if fault in {"env", "root_env"}:
+        config = app / ".env"
+        config.write_bytes(b"saved")
+        data["files"] = m.snapshot([config])
+        config.rename(folder / "data-0")
+    if fault in {"root_env", "root"}:
+        shutil.rmtree(app)
+    if fault in {"previous", "cross"}:
+        previous = folder / "previous.json"
+        m.atomic(previous, pins)
+        wheel = next(app.glob("*.whl"))
+        wheel.rename(app / wheel.name.replace("0.1.13", "0.1.14"))
+        pins = dict(
+            pins,
+            tag="v0.1.14",
+            target="b" * 40,
+            managed={p.name: m.digest(p) for p in app.iterdir() if p.name != m.INSTANCE},
+        )
+        data["target"] = pins["target"]
+        m.atomic(app / m.INSTANCE, m.instance(pins))
+        monkeypatch.setenv("REPLICATOR_RELEASE_FILES", str(folder / "dist"))
+        if fault == "cross":
+            monkeypatch.setenv("REPLICATOR_PREVIOUS", str(previous))
+    if fault == "legacy":
+        data["format"] = 3
+    if fault == "identity":
+        data["project"] = "other"
+    if fault == "conflict":
+        (app / "uv.lock").write_bytes(b"unmanaged")
+    if fault == "missing":
+        shutil.rmtree(app)
+    (folder / "dependencies").mkdir()
+    m.atomic(record, data)
+    monkeypatch.setattr(m, "idle", lambda *a: None)
+    monkeypatch.setattr(m, "check_access", lambda *a, **kw: None)
+    monkeypatch.setattr(m, "verify_environment", lambda *a: None)
+    monkeypatch.setattr(m, "protect", lambda *a: None)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_CACHE_DIR", "unused")
+
+    def install(*args):
+        assert os.environ["UV_OFFLINE"] == "1"
+        assert Path(os.environ["UV_CACHE_DIR"]) == folder / "dependencies"
+        m.require(fault not in {"missing", "cache"}, "RECOVERY_MISSING")
+
+    monkeypatch.setattr(m, "install_wheel", install)
+    points = []
+    before = record.read_bytes()
+    if fault in {"env", "root_env"}:
+        status = {}
+        with pytest.raises(m.Stop, match="DATA_MISSING"):
+            m.package_rollback(app, {}, status, pins, record, points.append)
+        assert not points and not status.get("switched") and record.read_bytes() == before
+        assert app.exists() == (fault == "env")
+        assert original.exists() and (folder / "data-0").read_bytes() == b"saved"
+        if not app.exists():
+            # Restore the missing member files before explicitly retrying.
+            shutil.copytree(original, app)
+        config.write_bytes(b"current")
+    success = fault in {"valid", "env", "root_env", "root", "cross"}
+    with nullcontext() if success else pytest.raises(m.Stop):
+        m.package_rollback(app, {}, {}, pins, record, points.append)
+    if success:
+        assert points == [record, None]
+        assert json.loads(record.read_bytes())["stage"] == "rolled_back"
+        m.package_files(app, data["old"])
+        if fault in {"env", "root_env"}:
+            assert config.read_bytes() == b"current"
+    else:
+        assert record.read_bytes() == before and not points
+        assert app.exists() == (fault != "missing")
+        assert original.exists()
+
+
+@windows
+@pytest.mark.parametrize("name", ["execution.lock", "task-registry.sqlite"])
+def test_busy_shared_data(tmp_path, name):
+    state = tmp_path / ".replicator"
+    state.mkdir()
+    (state / name).touch()
+    with (state / name).open("rb"), pytest.raises(m.Stop):
+        m.stopped_data([tmp_path])
+    m.stopped_data([state])
+
+
+@pytest.mark.parametrize("fault", ["before", "after", "interrupt", "success"])
+def test_managed_switch_boundaries(package, monkeypatch, fault):
+    app, pins = package
+    tools = app.parent / "tools"
+    tools.mkdir()
+    monkeypatch.setattr(m, "ROOT", tools)
+    monkeypatch.setattr(m, "idle", lambda *args: None)
+    monkeypatch.setattr(m, "check_access", lambda *a, **k: None)
+    monkeypatch.setattr(m, "protect", lambda *a: None)
+    monkeypatch.setattr(m, "install_wheel", lambda *a: None)
+    monkeypatch.delenv("REPLICATOR_OFFLINE_CACHE", raising=False)
+    monkeypatch.setenv("UV_CACHE_DIR", "unused")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    (app / ".venv").mkdir()
+    (app / ".env").write_bytes(b"private")
+    monkeypatch.setattr(m, "acl", lambda *a: "unchanged")
+    for name in pins["managed"]:
+        shutil.copyfile(app / name, tools / name)
+    calls = []
+    original = m.deploy
+
+    def attempt(path, pins):
+        calls.append(path)
+        if fault == "before" or fault == "after" and path == app:
+            raise m.Stop("dependencies")
+        if fault == "interrupt" and path == app:
+            raise KeyboardInterrupt
+        original(path, pins)
+
+    monkeypatch.setattr(m, "deploy", attempt)
+    points = []
+    status = {}
+    opt = dict(backup=str(app.parent / "backup"), workspaces=[], states=[], empty=True)
+    expected = KeyboardInterrupt if fault == "interrupt" else m.Stop
+    with nullcontext() if fault == "success" else pytest.raises(expected):
+        m.package_upgrade(app, opt, status, pins, points.append)
+    data = json.loads(Path(status["record"]).read_bytes())
+    assert (app / ".env").read_bytes() == b"private"
+    if fault == "before":
+        assert not points and data["stage"] == "preparing"
+        m.package_files(app, pins)
+    elif fault == "success":
+        assert points[-1] is None and data["stage"] == "complete" and status["restart"]
+    else:
+        assert len(points) == 1 and data["stage"] == "installing" and len(calls) == 2
+        m.package_files(points[0].parent / "original", pins)
+        assert not status.get("restart")
+
+
+@windows
+def test_member_commands(tmp_path):
+    # Use the real parameter blocks and private-process boundary without loading a bundle.
+    launcher = (ROOT / "scripts/start_windows.ps1").read_text("utf8")
+    shared = (ROOT / "scripts/maintenance-entry.ps1").read_text("utf8")
+    (tmp_path / "bind.ps1").write_text(
+        launcher.split("try {", 1)[0]
+        + """
+$env:REPLICATOR_BUNDLE='fixture'
+$env:OP=$Action
+$env:OLD=$PreviousPins
+$env:PUBLISHER=$Publishers['test']
+& pwsh -NoProfile -File "$PSScriptRoot/capture.ps1" @Arguments
+exit $LASTEXITCODE
+""",
+        encoding="utf8",
+    )
+    (tmp_path / "capture.ps1").write_text(
+        "$tokens=$args;$operation=$env:OP;$uv=$null\n"
+        + shared.split("try {\n    if ($env:REPLICATOR_BUNDLE)", 1)[0]
+        + "\n$params.old=$env:OLD;$params.publisher=$env:PUBLISHER;$params|ConvertTo-Json",
+        encoding="utf8",
+    )
+    doc = (ROOT / "docs/CI-CD.md").read_text("utf8")
+    for action in ("install", "upgrade"):
+        command = "& $launcher @verified -Action " + action
+        command += doc.split(command, 1)[1].split(chr(96), 1)[0]
+        for mode in (
+            ["single", "multiple", "missing"] if action == "upgrade" else ["single", "missing"]
+        ):
+            prefix = """
+$launcher='./bind.ps1'
+$verified=@{Pins='p';Files='f';Tools='t';PreviousPins='old';Publishers=@{test='publisher'}}
+$trusted=@{tag='v0.1.13';target='a'*40}
+$app='my app';$backup='backup';$workspace='work one';$state='state one'
+"""
+            if mode == "multiple":
+                prefix += "$workspace=@('work one','two');$state=@('state one','second')\n"
+                command += " -Overwrite"
+            if mode == "missing":
+                command = command.replace("-ExpectedCommit $trusted.target", "")
+            result = subprocess.run(
+                ["pwsh", "-NoProfile", "-Command", prefix + command + "\nexit $LASTEXITCODE"],
+                cwd=tmp_path,
+                capture_output=True,
+            )
+            if mode == "missing":
+                assert result.returncode and b"PARAMETER_INVALID" in result.stderr
+                continue
+            assert result.returncode == 0, result.stderr
+            data = json.loads(result.stdout)
+            assert (data["commit"], data["tag"], data["old"], data["publisher"]) == (
+                "a" * 40,
+                "v0.1.13",
+                "old",
+                "publisher",
+            )
+            if action == "upgrade":
+                multiple = mode == "multiple"
+                assert data["overwrite"] == multiple
+                assert data["workspaces"] == (["work one", "two"] if multiple else ["work one"])
+                assert data["states"] == (["state one", "second"] if multiple else ["state one"])

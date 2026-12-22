@@ -8,10 +8,15 @@ from pathlib import Path
 
 
 def verify(project, commit, version):
+    packaged = commit == "wheel"
     sha = (
-        subprocess.check_output(["git", "-C", project, "rev-parse", "HEAD"], timeout=30)
-        .decode()
-        .strip()
+        commit
+        if packaged
+        else (
+            subprocess.check_output(["git", "-C", project, "rev-parse", "HEAD"], timeout=30)
+            .decode()
+            .strip()
+        )
     )
     if (
         sha != commit
@@ -23,11 +28,17 @@ def verify(project, commit, version):
     entries = [e.value for e in dist.entry_points if e.name == "ecommerce-image-replicator"]
     if dist.version != version or entries != ["image_replicator.server:main"]:
         raise ValueError("Installed entry point mismatch")
+    base = project / (".venv/Lib/site-packages" if packaged else "src")
+    if packaged:
+        for native in ("PIL._imaging", "pydantic_core._pydantic_core"):
+            path = Path(importlib.util.find_spec(native).origin).resolve()
+            if not path.is_relative_to(base) or path.suffix != ".pyd":
+                raise ValueError("Native module origin mismatch")
     for module in ("__init__", "__main__", "server"):
         name = "image_replicator" + ("." + module if module != "__init__" else "")
-        if Path(
-            importlib.util.find_spec(name).origin
-        ).resolve() != project / "src/image_replicator" / (module + ".py"):
+        if Path(importlib.util.find_spec(name).origin).resolve() != base / "image_replicator" / (
+            module + ".py"
+        ):
             raise ValueError("Module origin mismatch")
     print(version)
 

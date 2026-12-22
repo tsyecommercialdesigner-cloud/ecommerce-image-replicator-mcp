@@ -6,8 +6,15 @@ on:
       target_sha: {description: Full main commit, required: true, type: string}
       candidate_run_id: {description: Successful main PR or merge group CI, required: true, type: string}
       draft_id: {description: Existing draft ID to resume, type: string, default: ''}
-      create_draft: {description: Create a protected draft after validation, type: boolean, default: false}
-      publish: {description: Explicit public authorization, type: boolean, default: false}
+      action:
+        type: choice
+        description: Authorized operation
+        options: [validate, draft, publish, resume]
+        default: validate
+        required: true
+      candidate_attempt: {description: Original PR run attempt, required: true, type: string}
+      validation_run_id: {description: Successful validation run for draft or publish, type: string}
+      validation_attempt: {description: Original validation attempt for draft or publish, type: string}
 permissions:
   contents: read
   actions: read
@@ -16,6 +23,10 @@ concurrency:
   group: release-publication
   cancel-in-progress: false
 env:
+  ACTION: ${{ inputs.action }}
+  CANDIDATE_ATTEMPT: ${{ inputs.candidate_attempt }}
+  VALIDATION_RUN: ${{ inputs.validation_run_id }}
+  VALIDATION_ATTEMPT: ${{ inputs.validation_attempt }}
   DRAFT_ID: ${{ inputs.draft_id }}
   TAG: ${{ inputs.tag }}
   TARGET: ${{ inputs.target_sha }}
@@ -23,22 +34,8 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    outputs:
-      resume: ${{ steps.target.outputs.resume }}
+    if: github.ref == 'refs/heads/main' && github.repository == 'tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp'
     steps:
-      - name: Verify dispatch
-        env:
-          CREATE_DRAFT: ${{ inputs.create_draft }}
-          PUBLIC: ${{ inputs.publish }}
-        run: |
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_REPOSITORY" = tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp
-          [[ "$TARGET" =~ ^[0-9a-f]{40}$ && "$TARGET" != 0000000000000000000000000000000000000000 ]]
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$CANDIDATE_RUN" =~ ^[1-9][0-9]*$ ]]
-          if [[ -n "$DRAFT_ID" ]]; then
-            [[ "$DRAFT_ID" =~ ^[1-9][0-9]*$ && "$PUBLIC" = true ]]
-          fi
-          if [[ "$CREATE_DRAFT" = true && "$PUBLIC" = true ]]; then exit 1; fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -51,34 +48,34 @@ jobs:
   validate:
     name: validate
     needs: plan
-    if: needs.plan.outputs.resume == 'false'
+    if: inputs.action == 'validate'
     uses: ./.github/workflows/validate.yml
     with:
       tag: ${{ inputs.tag }}
       target_sha: ${{ inputs.target_sha }}
+      candidate: ${{ format('{0}-{1}', inputs.candidate_run_id, inputs.candidate_attempt) }}
   verify:
     name: release-quality
     needs: [plan, validate]
-    if: always() && needs.plan.outputs.resume != 'true'
+    if: always() && inputs.action == 'validate'
     runs-on: ubuntu-latest
     steps:
       - name: Require the verified frozen artifact
         env:
           PLAN: ${{ needs.plan.result }}
+          DIGEST: ${{ needs.validate.outputs.digest }}
           VALIDATION: ${{ needs.validate.result }}
           ARTIFACT: ${{ needs.validate.outputs.artifact }}
         run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
           test "$PLAN" = success
           test "$VALIDATION" = success
           [[ "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]
-          echo "Validated $TAG at $TARGET · candidate $CANDIDATE_RUN · artifact $ARTIFACT" >> "$GITHUB_STEP_SUMMARY"
+          echo "Validated $TAG at $TARGET · candidate $CANDIDATE_RUN/$CANDIDATE_ATTEMPT · validation $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT · artifact $ARTIFACT · SHA256 $DIGEST" >> "$GITHUB_STEP_SUMMARY"
   publish:
-    needs: [plan, validate, verify]
-    if: >-
-      always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
-      (inputs.create_draft || inputs.publish) &&
-      ((needs.plan.outputs.resume == 'true' && needs.validate.result == 'skipped' && needs.verify.result == 'skipped') ||
-      (needs.plan.outputs.resume == 'false' && needs.validate.result == 'success' && needs.verify.result == 'success'))
+    name: publish ${{ inputs.tag }} ${{ inputs.target_sha }} ${{ inputs.validation_run_id }}-${{ inputs.validation_attempt }}
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.action != 'validate'
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -93,7 +90,4 @@ jobs:
       - run: python scripts/release.py
         env:
           PHASE: publish
-          RESUME: ${{ needs.plan.outputs.resume }}
-          ARTIFACT: ${{ needs.validate.outputs.artifact }}
-          PUBLIC: ${{ inputs.publish }}
           GH_TOKEN: ${{ github.token }}

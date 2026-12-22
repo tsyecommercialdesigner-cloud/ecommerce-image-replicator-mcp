@@ -150,6 +150,7 @@ def main():
                 "docs",
                 "openspec",
                 ".github",
+                ".agents/hooks.json",
                 ".template.json",
                 "PROJECT_SETUP.md",
                 "TEMPLATE_SYNC.md",

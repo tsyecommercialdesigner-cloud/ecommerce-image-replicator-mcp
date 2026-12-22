@@ -351,3 +351,283 @@ async def test_doc_stdio_entry(workspace):
                 await client.call_tool("inspect_inputs", {"workspace": str(workspace)})
             ).is_error
             assert (await client.call_tool("inspect_inputs", {"workspace": "relative"})).is_error
+
+
+@pytest.mark.component
+def test_default_manual_readonly(tmp_path):
+    docs = [ROOT / name for name in ("MANUAL.md", "README.md")]
+    before = [p.read_bytes() for p in docs]
+    subprocess.run([sys.executable, c.__file__, "--level", "dev"], cwd=tmp_path, check=True)
+    assert [p.read_bytes() for p in docs] == before
+
+
+@pytest.fixture
+def local_manual(tmp_path, monkeypatch):
+    monkeypatch.setattr(c, "parse_shell", lambda *args: None)
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    text = (ROOT / "MANUAL.md").read_text("utf8")
+    tag = text.splitlines()[0].split(" · ")[1]
+    path = tmp_path / ".local/manuals" / tag / "MANUAL.md"
+    path.parent.mkdir(parents=True)
+    (tmp_path / "MANUAL.md").write_text(text, encoding="utf8")
+    git_dir = subprocess.check_output(
+        ["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True
+    )
+    monkeypatch.setenv("GIT_DIR", git_dir.strip())
+    path.write_text(
+        text.replace("Windows 成员", "本地实施 Windows 成员").replace(
+            "](docs/", "](https://example.invalid/docs/"
+        ),
+        encoding="utf8",
+    )
+    return path
+
+
+@pytest.mark.component
+def test_local_path(local_manual, capsys):
+    path = local_manual
+    for target in (path, path.relative_to(c.ROOT)):
+        c.main(["--offline", "--manual", str(target)])
+        assert str(path.relative_to(c.ROOT)) in capsys.readouterr().out
+    for wrong in (path.parent / "other.md", path.with_name("missing"), c.ROOT / "other/MANUAL.md"):
+        with pytest.raises(SystemExit, match="目标路径"):
+            c.main(["--manual", str(wrong)])
+    path.unlink()
+    with pytest.raises(SystemExit, match="文件缺失"):
+        c.main(["--manual", str(path)])
+
+
+@pytest.mark.contract
+def test_local_version_links(local_manual):
+    path = local_manual
+    text = path.read_text("utf8")
+    (path.parent / "guide.md").write_text("# Good Link", encoding="utf8")
+    for bad in (
+        text.replace("本地实施", ""),
+        text.replace("成员", ""),
+        text.replace(path.parent.name, "v9.8.7", 1),
+        text + "\n[指南](missing.md)",
+        text + "\n[指南](guide.md#wrong)",
+        text.replace("D:\\MCP-tools", "Z:\\other"),
+    ):
+        with pytest.raises(ValueError):
+            c.validate(bad, "dev", document=path, offline=True)
+    c.validate(text + "\n[指南](guide.md#good-link)", "dev", document=path, offline=True)
+
+
+@pytest.mark.contract
+def test_offline_boundary(monkeypatch, capsys):
+    monkeypatch.setattr(c, "parse_shell", lambda *a: None)
+
+    def unavailable(*args):
+        raise OSError("offline")
+
+    monkeypatch.setattr(c.vr, "official", unavailable)
+    c.main(["--offline"])
+    assert "尚未在线核实" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        c.main(["--offline", "--level", "release"])
+    with pytest.raises(SystemExit, match="正式证据"):
+        c.main([])
+
+
+@pytest.mark.contract
+def test_candidate_separate_from_current(monkeypatch):
+    monkeypatch.setattr(c, "parse_shell", lambda *args: None)
+    text = (ROOT / "MANUAL.md").read_text("utf8")
+    candidate = text + "\n候选 v9.9.9 未发布，不替换正式入口。\n"
+    c.validate(candidate, "dev")
+    with pytest.raises(ValueError, match="正式标签指向"):
+        sha = candidate.split("$ExpectedCommit = '")[1][:40]
+        c.validate(candidate.replace(sha, "0" * 40), "dev")
+
+
+@pytest.mark.component
+def test_project_reminders(tmp_path, monkeypatch):
+    from hooks import guard_manual_write as manual
+    from hooks import guard_skill_write as skill
+
+    for module in (manual, skill):
+        monkeypatch.setattr(module, "ROOT", tmp_path)
+    phase = "PostToolUse"
+    local = ".local/manuals/v1.2.3/MANUAL.md"
+    patch = "\n".join(
+        "*** " + x
+        for x in [
+            "Update File: MANUAL.md",
+            "Move to: " + local,
+            "Update File: " + local,
+            "Update File: a/SKILL.md",
+            "Move to: b/SKILL.md",
+            "Delete File: c/SKILL.md",
+            "Update File: unrelated.md",
+        ]
+    )
+    args = {"patch": patch}
+    message = manual.reminder(phase, tmp_path, manual.targets("apply_patch", args))
+    assert message.count("v1.2.3") == 1 and "根手册" in message and "不重建" in message
+    assert "unrelated" not in message
+    assert manual.reminder(phase, tmp_path, ["docs/MANUAL.md"]) is None
+    message, failed = skill.feedback(phase, tmp_path, skill.targets("apply_patch", args))
+    assert failed and "不自动重建" in message
+    assert all(str(Path(x) / "SKILL.md") in message for x in "abc")
+    assert not list(tmp_path.iterdir())
+    for name in ("Write", "Edit", "MultiEdit"):
+        assert manual.targets(name, {"file_path": local}) == [local]
+    for tool in ("write_file", "edit_file"):
+        for module, path, spec in [
+            (manual, local, "manual-writing"),
+            (skill, "a/SKILL.md", "skill-writing"),
+        ]:
+            event = dict(
+                hookEventName=phase,
+                cwd=str(tmp_path),
+                result="ok",
+                toolCall=dict(name=tool, args={"Path": path}),
+            )
+            output = module.agy_hook(event)["overwriteResult"]
+            assert (
+                output.startswith("ok")
+                and spec + "/spec.md" in output
+                and spec + "/guide.md" in output
+            )
+            assert module.agy_hook(dict(event, error="failed")) == {}
+            assert module.agy_hook(dict(event, result=None)) == {}
+
+
+@pytest.mark.contract
+def test_shared_instructions_and_routes():
+    instructions = (ROOT / "AGENTS.md").read_text("utf8")
+    for name in ("CLAUDE.md", "CONVENTIONS.md"):
+        assert "AGENTS.md#手册维护" in (ROOT / name).read_text("utf8")
+    for token in ("--manual", "--offline", "PostToolUse", "人工复核", "全文复验"):
+        assert token in instructions
+    rules = (ROOT / "CONVENTIONS.md").read_text("utf8")
+    assert "AGENTS.md#engineering-practices" in rules
+    assert "openspec/specs/git-collaboration/spec.md" in rules
+    assert "发布 PR 完整验收并生成候选产物" not in rules
+    for name in (".codex/hooks.json", ".claude/settings.json", ".agents/hooks.json"):
+        config = json.loads((ROOT / name).read_text("utf8"))
+        for phase in ("PreToolUse", "PostToolUse"):
+            routes = next(v[phase] for v in config.values() if isinstance(v, dict) and phase in v)
+            commands = [h["command"] for route in routes for h in route["hooks"]]
+            for kind in ("skill", "manual"):
+                assert sum(f"scripts/hooks/guard_{kind}_write.py" in cmd for cmd in commands) == 1
+
+
+@pytest.mark.component
+def test_tracked_and_packaged_material(tmp_path, monkeypatch):
+    import zipfile
+
+    import check_secrets
+    import verify_candidate_install as candidate
+
+    workflow = ".github/workflows/ci.yml"
+    assert not check_secrets.delivery_content(workflow, b"GH_TOKEN: " + b"${{ github.token }}")
+    assert check_secrets.delivery_content(workflow, b"GH_TOKEN: fixture")
+    monkeypatch.setattr(check_secrets, "ROOT", tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "MANUAL.md").write_text("ok")
+    subprocess.run(["git", "add", "MANUAL.md"], cwd=tmp_path, check=True)
+    check_secrets.main()
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"api_key": "fixture"}))
+    subprocess.run(["git", "add", "config.json"], cwd=tmp_path, check=True)
+    with pytest.raises(SystemExit, match="config.json"):
+        check_secrets.main()
+    config.write_text(json.dumps({"api_key": ""}))
+    subprocess.run(["git", "add", "config.json"], cwd=tmp_path, check=True)
+    check_secrets.main()
+    note = ".local/manuals/v1.0.0/MANUAL.md"
+    (tmp_path / note).parent.mkdir(parents=True)
+    (tmp_path / note).write_text("private")
+    subprocess.run(["git", "add", "-f", note], cwd=tmp_path, check=True)
+    with pytest.raises(SystemExit, match="private path"):
+        check_secrets.main()
+    for name in (
+        note,
+        "backups/session.txt",
+        "old.bak",
+        "private/config.json",
+        "docs/config.txt",
+        "docs/empty.ini",
+        "private/python/module.pyd",
+        "private/git/ca.pem",
+        "private/git/mixed.pem",
+    ):
+        with zipfile.ZipFile(tmp_path / "example.zip", "w") as archive:
+            data = '{"api_key":"fixture"}' if name.endswith((".json", ".txt")) else "test"
+            if name.endswith(".ini"):
+                data = "api_key="
+            if name.endswith(".pem"):
+                data = "-----BEGIN CERTIFICATE-----"
+                if name.endswith("mixed.pem"):
+                    data += "\n-----BEGIN " + "PRIVATE KEY-----"
+            archive.writestr(name, data)
+        with zipfile.ZipFile(tmp_path / "example.zip") as archive:
+            if name.endswith((".pyd", "/ca.pem", ".ini")):
+                candidate.check_windows_contents(archive)
+            else:
+                with pytest.raises(ValueError):
+                    candidate.check_windows_contents(archive)
+
+
+@pytest.mark.contract
+def test_local_handoff(local_manual):
+    path = local_manual
+    before = (c.ROOT / "MANUAL.md").read_bytes()
+    path.write_text(path.read_text("utf8") + "\n保留现场记录\n", encoding="utf8")
+    c.main(["--offline", "--manual", str(path)])
+    with path.open("a", encoding="utf8") as f:
+        f.write("待确认的冲突不覆盖原记录。\n")
+    c.main(["--offline", "--manual", str(path)])
+    assert "保留现场记录" in path.read_text("utf8")
+    assert (c.ROOT / "MANUAL.md").read_bytes() == before
+    rules = (ROOT / "AGENTS.md").read_text("utf8")
+    for phrase in ("无副本或无权限", "不阻塞", "脱敏", "不自动提交", "冲突保留", "停用相应步骤"):
+        assert phrase in rules
+
+
+@pytest.mark.contract
+def test_delivery_instructions():
+    text = (ROOT / "MANUAL.md").read_text("utf8")
+    for term in (
+        "候选 Windows",
+        "发布者不符",
+        "PreviousPins",
+        "非敏感",
+        "未决回执",
+        "不得重放",
+        "来源不明",
+        "实际版本",
+    ):
+        assert term in text
+    guide = (ROOT / "docs/CI-CD.md").read_text("utf8")
+    for action in ("install", "upgrade", "diagnose", "rollback", "uninstall"):
+        start = "& $launcher @verified -Action " + action
+        command = start + guide.split(start, 1)[1].split("`", 1)[0]
+        assert "`" + command + "`" in text
+
+
+@pytest.mark.contract
+def test_legacy_limit(local_manual):
+    old = local_manual.parents[1] / "v0.1.10" / "MANUAL.md"
+    old.parent.mkdir()
+    old.write_text("# 本地实施 v0.1.10 成员与维护者", encoding="utf8")
+    with pytest.raises(SystemExit, match="操作未核实"):
+        c.main(["--manual", str(old), "--offline"])
+
+
+@pytest.mark.contract
+def test_package_actions_in_copy(local_manual):
+    text = local_manual.read_text("utf8")
+    for action in ("install", "upgrade", "diagnose", "rollback", "uninstall"):
+        wrong = "uninstall" if action != "uninstall" else "install"
+        with pytest.raises(ValueError, match="Windows 包 " + action):
+            c.validate(
+                text.replace("-Action " + action, "-Action " + wrong), "dev", document=local_manual
+            )
+    with pytest.raises(ValueError, match="Windows 包 upgrade"):
+        c.validate(text.replace(" -BackupRoot $backup", ""), "dev", document=local_manual)
+    c.validate(text, "dev", document=local_manual)

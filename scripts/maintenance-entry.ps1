@@ -46,6 +46,12 @@ try {
             }
         }
         if ($name -in 'Workspace','StateDir') {
+            while ($env:REPLICATOR_BUNDLE -and $i+1 -lt $tokens.Count -and
+                   !$tokens[$i+1].StartsWith('-')) {
+                $i++
+                if ([string]::IsNullOrWhiteSpace($tokens[$i])) { throw 'empty' }
+                $values += $tokens[$i]
+            }
             $options[$name] = $values
         } else {
             if ($values.Count -ne 1) { throw 'scalar' }
@@ -90,13 +96,20 @@ try {
     exit 1
 }
 try {
-    $uv = if ($options.UvPath) {
-        if (![IO.Path]::IsPathFullyQualified($options.UvPath)) { throw 'path' }
-        (Get-Item -LiteralPath $options.UvPath).FullName
-    } else { (Get-Command uv -CommandType Application | Select-Object -First 1).Source }
-    $params.uv = $uv
-    $python = & $uv python find --system --no-python-downloads 3.12.14 2>$null
-    if ($LASTEXITCODE -ne 0 -or !$python) { throw 'Python 3.12' }
+    if ($env:REPLICATOR_BUNDLE) {
+        if ($options.UvPath) { throw 'private tools only' }
+        $uv = Join-Path $env:REPLICATOR_BUNDLE 'private/uv/uv.exe'
+        $python = Join-Path $env:REPLICATOR_BUNDLE 'private/python/python.exe'
+        $params.uv = $uv
+    } else {
+        $uv = if ($options.UvPath) {
+            if (![IO.Path]::IsPathFullyQualified($options.UvPath)) { throw 'path' }
+            (Get-Item -LiteralPath $options.UvPath).FullName
+        } else { (Get-Command uv -CommandType Application | Select-Object -First 1).Source }
+        $params.uv = $uv
+        $python = & $uv python find --system --no-python-downloads 3.12.14 2>$null
+        if ($LASTEXITCODE -ne 0 -or !$python) { throw 'Python 3.12' }
+    }
     $payload = ConvertTo-Json -InputObject $params -Depth 4 -Compress
     $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
     $lines = @(& $python -I -B -X utf8 (Join-Path $PSScriptRoot 'maintenance.py') $payload --entry 2>$null)

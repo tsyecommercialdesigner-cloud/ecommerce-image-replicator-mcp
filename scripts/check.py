@@ -39,18 +39,19 @@ def remove_temporary(path: Path):
 def validate_report(path):
     suites = ET.parse(path).findall(".//testsuite")
     executed = sum(int(s.get("tests")) - int(s.get("skipped", "0")) for s in suites)
-    if not executed or any(int(s.get(k, "0")) for k in ["failures", "errors"] for s in suites):
+    if executed <= 0 or any(int(s.get(k, "0")) for k in ["failures", "errors"] for s in suites):
         raise ValueError("Missing or failed test results")
     return executed
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--level", choices=["dev", "main", "release"], default="dev")
+    parser.add_argument("--level", choices=["dev", "main", "release", "e2e"], default="dev")
     parser.add_argument("--scope", choices=["regular", "docs"], default="regular")
     args = parser.parse_args()
     level = args.level
     full = level == "release"
+    e2e = level == "e2e"
     docs = args.scope == "docs" and not full
     cache = ROOT / ".cache"
     reports = Path(os.environ.get("CHECK_REPORTS", cache / "validation"))
@@ -62,7 +63,7 @@ def main():
         "level": level,
         "scope": "docs" if docs else "regular",
         "sha": os.getenv("TARGET")
-        if full and os.getenv("GITHUB_ACTIONS")
+        if (full or e2e) and os.getenv("GITHUB_ACTIONS")
         else os.getenv("GITHUB_SHA")
         or subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip(),
         "event": os.getenv("GITHUB_EVENT_NAME", "local"),
@@ -74,6 +75,7 @@ def main():
         "url": f"https://github.com/{os.getenv('GITHUB_REPOSITORY')}/actions/runs/{os.getenv('GITHUB_RUN_ID')}"
         if os.getenv("GITHUB_RUN_ID")
         else None,
+        "attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
         "run": os.getenv("GITHUB_RUN_ID"),
         "categories": {},
         "steps": [],
@@ -84,7 +86,11 @@ def main():
         start = time.monotonic()
         rc = subprocess.run(cmd, cwd=ROOT).returncode
         result["steps"].append(
-            dict(command=list(cmd[1:]), exit=rc, seconds=round(time.monotonic() - start, 2))
+            dict(
+                command=[s.replace(str(temp), "<temp>") for s in cmd[1:]],
+                exit=rc,
+                seconds=round(time.monotonic() - start, 2),
+            )
         )
         if rc:
             raise SystemExit(rc)
@@ -95,11 +101,12 @@ def main():
             run(py, "-m", "ruff", "check", "src", "tests", "scripts")
             run(py, "-m", "mypy", "src")
             run(py, "scripts/ci_checks.py", "docs", "--base", "HEAD", "--all")
-        run(py, "scripts/check_manual.py", "--level", level)
+        if not e2e:
+            run(py, "scripts/check_manual.py", "--level", level)
         if docs:
             run(py, "scripts/check_secrets.py")
         groups = ("unit", "component") if level == "dev" else ("contract", "integration")
-        for group in ("release",) if full else groups:
+        for group in (level,) if full or e2e else groups:
             xml = temp / f"{group}.xml"
             tests = ["-q", f"--basetemp={temp}/{group}", f"--junitxml={xml}"]
             status = result["categories"][group] = {"tests": 0, "exit": 1}
@@ -107,12 +114,24 @@ def main():
                 os.environ["COVERAGE_FILE"] = str(temp / ".coverage")
                 run(py, "-m", "coverage", "run", "--source=src", "-m", "pytest", *tests)
                 run(py, "-m", "coverage", "xml", "-o", str(reports / "coverage.xml"))
+            elif e2e:
+                run(
+                    py,
+                    "-m",
+                    "pytest",
+                    *tests,
+                    "tests/test_mcp.py::test_official_mcp_client_stdio_contracts",
+                    "tests/test_workflow.py::test_full_graph_and_sqlite_resume",
+                )
             else:
                 if docs:
                     tests.append("tests/test_manual.py")
                 run(py, "-m", "pytest", *tests, "-m", group)
             count = validate_report(xml)
-            status.update(tests=count, exit=0)
+            skipped = [s.get("message", "").strip() for s in ET.parse(xml).iter("skipped")]
+            if not all(skipped):
+                raise ValueError("Missing skip reason")
+            status.update(tests=count, exit=0, skipped=skipped)
             result["tests"] += count
         return 0
     finally:
@@ -120,6 +139,19 @@ def main():
             shutil.copyfile(xml, reports / f"{level}-{xml.name}")
         (reports / f"{level}.json").write_text(json.dumps(result, indent=2), encoding="utf8")
         print(json.dumps(result))
+        if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf8") as stream:
+                print(f"### {level} / {result['scope']} / {sys.platform}", file=stream)
+                for step in result["steps"]:
+                    command = " ".join(step["command"])
+                    print(
+                        f"- `{command}` ({step['seconds']}s, exit {step['exit']})",
+                        file=stream,
+                    )
+                for name, item in result["categories"].items():
+                    print(f"- {name}: {item['tests']} passed, exit {item['exit']}", file=stream)
+                    for reason in item.get("skipped", []):
+                        print(f"  - skipped: {reason}", file=stream)
         remove_temporary(temp)
 
 
