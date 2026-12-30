@@ -1,6 +1,8 @@
 """CI-05. Local GitHub records only."""
 
 import io
+import json
+import os
 import sys
 import tomllib
 import zipfile
@@ -44,6 +46,42 @@ def batch(monkeypatch):
     return make_batch(monkeypatch)
 
 
+v1_steps = [
+    "Record third-layer candidate",
+    "Preserve third-layer candidate",
+    "Select project checks",
+]
+artifact_list = "actions/runs/1/artifacts?per_page=100"
+
+
+def install_original(api, plan, **updates):
+    record = dict(
+        schema="pr-candidate-v1",
+        repository=v.REPO,
+        run="1",
+        attempt="3",
+        pr=str(plan["pr"]),
+        base=plan["base"],
+        head=plan["sources"][0],
+        candidate=plan["head"],
+        tree=plan["inputs"]["tree"],
+    )
+    record.update(updates)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("candidate.json", v.canonical(record))
+    raw = api["actions/artifacts/12/zip"] = buf.getvalue()
+    item = dict(
+        id=12,
+        name="pr-candidate-v1-1-3",
+        expired=False,
+        workflow_run={"id": 1},
+        digest="sha256:" + v.digest(raw),
+    )
+    api[artifact_list] = dict(total_count=1, artifacts=[item])
+    return item
+
+
 def set_jobs(api, plan):
     data = api["actions/runs/1/attempts/3/jobs?per_page=100"]
     names = [
@@ -59,6 +97,11 @@ def set_jobs(api, plan):
         job["steps"] = []
         if job["name"] == "quality":
             job["steps"].append(dict(name="Require actual successful checks", conclusion="success"))
+        if job["name"] == "plan":
+            job["steps"] = [
+                dict(name=name, conclusion="success", number=i)
+                for i, name in enumerate(v1_steps, 2)
+            ]
         if job["name"].startswith("checks "):
             job["steps"] = [
                 dict(name="Run selected PR tests", conclusion="success"),
@@ -169,6 +212,7 @@ def make_batch(monkeypatch, merged_plan=None):
             head_sha=sha,
             event=event,
             head_branch="main",
+            created_at="2025-12-31T00:00:00Z",
             status="completed",
             conclusion="success",
         )
@@ -221,6 +265,7 @@ def make_batch(monkeypatch, merged_plan=None):
             number=plan["pr"],
             merged=True,
             merged_at="2026-01-02T00:00:00Z",
+            created_at="2025-12-30T00:00:00Z",
             merge_commit_sha=SHA,
             base=dict(ref="main"),
             head=dict(sha=source, ref="dev", repo=dict(full_name=v.REPO)),
@@ -234,7 +279,16 @@ def make_batch(monkeypatch, merged_plan=None):
             artifacts=[dict(name="candidate-3", expired=False, id=11, workflow_run={"id": 1})],
         )
         set_jobs(api, plan)
-        candidate = v.verify_candidate(1, SHA)
+        if fresh:
+            install_original(api, plan)
+            api["commits/" + source] = dict(sha=source, commit=dict(tree=dict(sha=tree)))
+            run.update(head_repository=dict(full_name=v.REPO))
+            api[f"pulls/{plan['pr']}"]["base"].update(sha=base, repo=dict(full_name=v.REPO))
+        candidate = (
+            v.verify_candidate(1, SHA)
+            if fresh
+            else v.verify_candidate(1, SHA, plan, legacy=True, replay={})
+        )
         extra = [
             "validate / build",
             *[
@@ -480,17 +534,24 @@ def validate_matrix(wf):
 
 def test_contract():
     def read(name):
-        return yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
+        return yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf8"))
 
     assert read("release")[True]["workflow_dispatch"]["inputs"]["action"]["default"] == "validate"
     assert read("release")["jobs"]["publish"]["environment"] == "release"
     assert list(read("validate")[True]) == ["workflow_call"]
     assert read("validate")["permissions"]["contents"] == "read"
     inputs = read("release")[True]["workflow_dispatch"]["inputs"]
-    assert inputs["candidate_run_id"]["required"] and "main_run_id" not in inputs
+    assert not inputs["candidate_run_id"].get("required") and "main_run_id" not in inputs
+    assert not inputs["quality_run_id"].get("required")
+    assert (
+        "inputs.quality_run_id || inputs.candidate_run_id"
+        in read("release")["jobs"]["validate"]["with"]["candidate"]
+    )
+    assert "inputs.candidate_run_id" in read("release")["env"]["CANDIDATE_RUN"]
+    assert "inputs.quality_run_id" in read("release")["env"]["QUALITY_RUN_ID"]
     assert validate_matrix(read("validate"))
     assert "validate" not in read("ci")["jobs"]
-    validate = (ROOT / ".github/workflows/validate.yml").read_text()
+    validate = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf8")
     entry = (ROOT / "scripts/ci/release.ps1").read_text(encoding="utf8")
     for stage in ("full", "build", "install"):
         steps = read("validate")["jobs"][stage]["steps"]
@@ -600,7 +661,10 @@ def test_preflight(monkeypatch):
             (ROOT / args[0].split(":")[1])
             .read_text("utf8")
             .replace(
-                tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], TAG[1:]
+                tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf8"))["project"][
+                    "version"
+                ],
+                TAG[1:],
             )
         )
 
@@ -879,6 +943,31 @@ def test_merged_git_tree(tmp_path, monkeypatch):
         ci_policy.plan("pull_request", data, "refs/pull/3/merge", head), data
     )
     assert head != target
+    # Run the actual pre-script producer against a local two-parent checkout.
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text("utf8"))["jobs"]["plan"][
+        "steps"
+    ]
+    step = next(s for s in steps if s.get("name") == "Record third-layer candidate")
+    env = dict(
+        os.environ,
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_REPOSITORY=v.REPO,
+        HEAD_REPO=v.REPO,
+        GITHUB_HEAD_REF="dev",
+        BASE_SHA=base,
+        HEAD_SHA=src,
+        GITHUB_SHA=head,
+        PR_NUMBER="3",
+        GITHUB_RUN_ID="1",
+        GITHUB_RUN_ATTEMPT="3",
+    )
+    cmd = ["pwsh", "-NoProfile", "-Command", step["run"]]
+    subprocess.run(cmd, cwd=tmp_path, env=env, check=True)
+    path = tmp_path / "candidate.json"
+    original = json.loads(path.read_bytes())
+    path.unlink()
+    bad = subprocess.run(cmd, cwd=tmp_path, env=dict(env, HEAD_SHA=head), capture_output=True)
+    assert bad.returncode and not path.exists()
     api = {
         "pulls/3": dict(data["pull_request"], merged=True, number=3, merge_commit_sha=target),
         "commits/" + target: dict(
@@ -897,6 +986,7 @@ def test_merged_git_tree(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sys.modules[__name__], "SHA", target)
     records, public, info = make_batch(monkeypatch, plan)
+    assert info["candidate"]["original"]["record"] == original
     public["draft"] = False
     git("tag", TAG, target)
     git("checkout", "-q", src)
@@ -994,7 +1084,10 @@ def test_preflight_rejects(monkeypatch, fault):
             (ROOT / args[0].split(":")[1])
             .read_text("utf8")
             .replace(
-                tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], TAG[1:]
+                tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf8"))["project"][
+                    "version"
+                ],
+                TAG[1:],
             )
         )
         return raw.replace(TAG[1:], "0.0.1") if fault == "version" else raw
@@ -1512,3 +1605,178 @@ if sys.argv[1]!='none':
             cli["offline_entry"](run, command, env, report, "default", "install")
         assert report["proxy_attempts"]["github" if attempt == "api.github.com" else "other"] == 1
     assert env == original
+
+
+@pytest.mark.parametrize(
+    "field", ["head", "candidate", "tree", "base", "pr", "run", "repository", "attempt", "schema"]
+)
+def test_original_identity(batch, field):
+    api, _, info = batch
+    plan = info["candidate"]["plan"]
+    install_original(api, plan, **{field: plan["head"] if field == "head" else plan["sources"][0]})
+    with pytest.raises(ValueError):
+        v.verify_candidate(1, SHA)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "expired",
+        "digest",
+        "duplicate",
+        "missing",
+        "run",
+        "wrong_attempt",
+        "missing_step",
+        "step_order",
+        "source_tree",
+        "run_before_pr",
+        "quality_before_run",
+        "pr_base",
+        "fork",
+        "source_sha",
+        "extra_page",
+        "empty_page",
+    ],
+)
+def test_original_gate(batch, fault):
+    api, _, info = batch
+    plan = info["candidate"]["plan"]
+    item = api[artifact_list]["artifacts"][0]
+    jobs = v.jobs_for(1, 3)
+    if fault == "expired":
+        item["expired"] = True
+    if fault == "digest":
+        item["digest"] = "sha256:" + "0" * 64
+    if fault == "duplicate":
+        api[artifact_list] = dict(total_count=2, artifacts=[item, dict(item, id=13)])
+    if fault == "missing":
+        api[artifact_list] = dict(total_count=0, artifacts=[])
+    if fault == "run":
+        item["workflow_run"]["id"] = 2
+    if fault == "wrong_attempt":
+        rerun(api, 1)
+    if fault == "missing_step":
+        jobs[1]["steps"][1]["conclusion"] = "skipped"
+    if fault == "step_order":
+        jobs[1]["steps"][1]["number"] = 1
+    if fault == "source_tree":
+        api["commits/" + plan["sources"][0]]["commit"]["tree"]["sha"] = DEF
+    if fault == "run_before_pr":
+        api["pulls/7"]["created_at"] = "2026-01-01T00:00:00Z"
+    if fault == "quality_before_run":
+        jobs[0]["completed_at"] = "2025-12-30T12:00:00Z"
+    if fault == "pr_base":
+        api["pulls/7"]["base"]["sha"] = DEF
+    if fault == "fork":
+        api["actions/runs/1"]["head_repository"]["full_name"] = "other/repo"
+    if fault == "source_sha":
+        api["actions/runs/1"]["head_sha"] = plan["head"]
+        for job in jobs:
+            job["head_sha"] = plan["head"]
+    if fault in ("extra_page", "empty_page"):
+        api[artifact_list]["total_count"] = 2
+        api[artifact_list + "&page=2"] = dict(
+            total_count=2, artifacts=[] if fault == "empty_page" else [dict(item, id=14)]
+        )
+    with pytest.raises(ValueError):
+        v.verify_candidate(1, SHA, attempt=3)
+
+
+def test_original_paginated_and_historical(batch):
+    api, record, info = batch
+    run = api["actions/runs/1"]
+    run.update(display_title="changed", pull_requests=[{"number": 99}, {"number": 88}])
+    api[artifact_list + "&page=2"] = dict(api[artifact_list], total_count=2)
+    api[artifact_list] = dict(total_count=2, artifacts=[dict(id=91, name="unrelated")])
+    assert v.verify_candidate(1, SHA) == info["candidate"]
+    assert info["candidate"]["original"]["id"] == 12
+    del api[artifact_list], api["actions/artifacts/12/zip"]
+    record["draft"] = False
+    assert v.official(TAG, SHA)[0] == info
+
+
+@pytest.mark.parametrize(
+    "quality,old,valid",
+    [
+        ("1", "", True),
+        ("", "1", True),
+        ("1", "1", True),
+        ("1", "2", False),
+        ("", "", False),
+        ("0", "", False),
+    ],
+)
+def test_candidate_alias(monkeypatch, quality, old, valid):
+    calls = []
+    for k, val in dict(
+        ACTION="validate",
+        PHASE="plan",
+        QUALITY_RUN_ID=quality,
+        CANDIDATE_RUN=old,
+        CANDIDATE_ATTEMPT="3",
+        TARGET=SHA,
+        TAG=TAG,
+    ).items():
+        monkeypatch.setenv(k, val)
+    monkeypatch.setattr(rel, "preflight", lambda *args: calls.append(args))
+    if valid:
+        rel.main()
+        assert calls == [(TAG, SHA, "1", 3)]
+    else:
+        with pytest.raises(ValueError):
+            rel.main()
+        assert not calls
+
+
+def test_format_three_before_originals(monkeypatch):
+    api, record, info = new_batch(monkeypatch)
+    del info["candidate"]["original"]
+    del api[artifact_list], api["actions/artifacts/12/zip"]
+    v.jobs_for(1, 3)[1].pop("steps")
+    api["actions/runs/1"].pop("head_repository")
+    raw = api["releases/assets/2"] = v.canonical(info)
+    record["assets"][2].update(size=len(raw), digest="sha256:" + v.digest(raw))
+    record["draft"] = False
+    assert v.official("v0.1.13", SHA)[0] == info
+
+
+def test_no_downgrade_for_future_release(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "TAG", "v0.1.14")
+    api, record, info = make_batch(monkeypatch)
+    record["draft"] = False
+    assert v.official(TAG, SHA)[0] == info
+    del info["candidate"]["original"]
+    raw = api["releases/assets/2"] = v.canonical(info)
+    record["assets"][2].update(size=len(raw), digest="sha256:" + v.digest(raw))
+    with pytest.raises(ValueError):
+        v.official(TAG, SHA)
+
+
+@pytest.mark.parametrize("fault", ["none", "wrong_tree", "wrong_order", "missing_member"])
+def test_queue_evidence_uses_all_members(batch, fault):
+    api, _, info = batch
+    plan = dict(info["candidate"]["plan"], event="merge_group", pr=None)
+    last = plan["sources"][0]
+    mid = "9" * 40
+    plan["sources"] = [DEF, last]
+    api["actions/runs/1"].update(event="merge_group", head_sha=plan["head"])
+    set_jobs(api, plan)
+    api["commits/" + SHA]["parents"][0]["sha"] = mid
+    api["commits/" + mid] = dict(sha=mid, parents=[dict(sha=plan["base"]), dict(sha=DEF)])
+    pr = api["pulls/7"]
+    api[f"commits/{SHA}/pulls"] = [dict(pr, base=dict(pr["base"], sha=mid))]
+    api[f"commits/{mid}/pulls"] = [
+        dict(pr, number=6, merge_commit_sha=mid, head=dict(pr["head"], sha=DEF))
+    ]
+    if fault == "wrong_tree":
+        api["commits/" + last]["commit"]["tree"]["sha"] = DEF
+    if fault == "wrong_order":
+        api["commits/" + mid]["parents"].reverse()
+    if fault == "missing_member":
+        api[f"commits/{mid}/pulls"] = []
+    if fault == "none":
+        assert v.verify_candidate(1, SHA, plan)["plan"] == plan
+    else:
+        with pytest.raises(ValueError):
+            v.verify_candidate(1, SHA, plan)

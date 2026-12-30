@@ -121,6 +121,10 @@
 
 项目 SHALL 按[Windows 发行信任与执行兼容性规范](../engineering-practices/guide.md#windows-发行信任与执行兼容性规范)核实交付给成员的 Node.js 执行链。按实际使用范围覆盖`node.exe`、`.node` 扩展、DLL、命令包装器和打包程序。
 
+#### Scenario: Windows 单文件入口调用 Node.js 组件
+- **WHEN** 安装或维护 EXE 使用 Node.js 组件
+- **THEN** 遵循[单文件交付规范](../engineering-practices/guide.md#windows-单文件安装与独立维护程序交付规范)，分别核验安装入口、实际执行的组件和目标应用。无需成员调用 nvm、npm、pnpm 或运行命令包装器。独立维护工具使用随附的运行时或等效独立可执行程序，核实模块、资源和原生扩展来源。
+
 #### Scenario: 在独立工作站使用内部发行包
 - **WHEN** 成员电脑没有集中部署服务
 - **THEN** 按[轻量内部分发](../engineering-practices/guide.md#轻量级内部分发与非集中管理终端兼容机制)在实际账号验证入口。优先交付已构建产物，验证实际 Node.js 路径与模块加载。仅在确需准备依赖时使用获准的包管理器，不让成员安装编译工具。自包含包使用随包组件，不额外要求全局工具。
