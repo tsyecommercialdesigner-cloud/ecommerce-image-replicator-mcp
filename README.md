@@ -6,7 +6,7 @@
 
 ## 安装与使用
 
-[使用手册](MANUAL.md)适用于 Windows 正式版 [v0.1.12](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.12)。成员无需登录 GitHub 或安装 GitHub CLI。当前正式入口和候选 Windows 包的适用限制见[下载](MANUAL.md#下载)。
+[使用手册](MISSING-QUALITY-PROBE.md)适用于 Windows 正式版 [v0.1.12](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.12)。成员无需登录 GitHub 或安装 GitHub CLI。当前正式入口和候选 Windows 包的适用限制见[下载](MANUAL.md#下载)。
 
 [安装](MANUAL.md#安装) · [配置](MANUAL.md#配置) · [升级](MANUAL.md#升级) · [维护与恢复](MANUAL.md#维护) · [首次使用](MANUAL.md#使用)
 
@@ -34,4 +34,4 @@ uv run --no-sync python scripts/check.py
 if ($LASTEXITCODE -ne 0) { throw '本地质量检查失败' }
 ```
 
-<!-- dev quality migration probe 1. Do not merge. -->
+<!-- dev quality migration probe 2. Do not merge. -->
