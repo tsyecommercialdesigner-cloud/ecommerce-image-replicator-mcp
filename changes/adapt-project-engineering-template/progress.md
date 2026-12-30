@@ -16,3 +16,7 @@
 - Ruff 检查及格式复核覆盖 60 个文件，mypy 检查 src 下 20 个文件。3 份工作流 YAML、2 份规则 JSON 和 4 份 CI PowerShell 脚本解析通过。文档链接与秘密扫描通过。根手册离线复核通过，仍沿用其声明的 v0.1.12 入口，未变更根手册或本地实施副本。
 - Spec Superflow 规划校验通过。本地同步的 replicator-release-evidence 与增量核对一致，共 3 项需求、8 个场景。OpenSpec 10 份主规范严格校验通过。保留原有 OpenSpec 与 Spec Superflow 各自的规范目录。
 - 5.2 勾选代表本次授权的工作区复核。build-executor 的正式 final 回执需要不同的实际基线与交付提交，本轮不提交，故未签发回执，未执行 workflow complete 或归档。将来获准提交时应复核实际提交范围。远端门禁、真实 Host、独立第四层与发布均未执行。
+
+## 正式评审与逻辑归档
+
+获得本地提交授权后，按首次执行基线 054f797 至实现提交 773d1b4 完成 final 评审，回执为 pass。详见[评审报告](.superpowers/sdd/reviews/final.md)。在同一实现提交的干净临时工作树内执行 Spec Superflow 2.1.0 的 workflow complete，沿用第 5 阶段三份测试文件，319 项通过，退出 0。Ruff、mypy 和 10 份 OpenSpec 主规范复验通过。工作流返回 verified，状态为 closing。主规范已同步。保留功能分支，未合并、推送、改动远端配置或发布。
