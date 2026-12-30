@@ -2,10 +2,10 @@
 # Progress and legacy approvals. Recover missing evidence; never infer approval from artifact existence.
 
 # === Core state ===
-state: executing
+state: closing
 workflow: full
 workflow_variant: planned
-completion_outcome: null
+completion_outcome: verified
 completion_reason: null
 revision: null
 
@@ -18,7 +18,7 @@ execution_mode: null
 execution_plan_hash: null
 execution_plan_revision: null
 batches_completed: 0
-test_result: null
+test_result: pass: python -X utf8 -m pytest -q -rs -p no:cacheprovider --tb=short tests/test_provider.py tests/test_mcp.py tests/test_workflow.py tests/test_adaptation.py tests/test_analysis_recovery.py tests/test_contracts.py tests/test_postprocessing.py tests/test_consumer_guide.py tests/test_optional_limits.py tests/test_operational_limits.py tests/test_manual.py
 spec_merged: true
 spec_publication_receipt: eyJ2ZXJzaW9uIjoxLCJzb3VyY2VfaGFzaCI6InNoYTI1NjowZGQzY2I4YzU0NjIyZjk1NzY1ZmMwODU1NmViMjY4YjE3YTkwMjI3YjNhMjRlYjVmMzQ1YjgyOTU0MDMxNjE0IiwiYmFzZWxpbmVfYmVmb3JlX2hhc2giOiJzaGEyNTY6NzgzNTQ2OWIxMjhmZGE2OTBlOTQ0YjZhZWRmYmZkYjkwZTU4YmYzZjQ2MjI5N2U4NTg1NWQ5OWZhNGNiOWU2ZSIsImJhc2VsaW5lX2FmdGVyX2hhc2giOiJzaGEyNTY6ZGI0ODhiYjU2MGJjNDcxNDkyMTNiNGMzMWI3NWU5Njg2NzhiNmY3YTMxNDRjNmQ3Njk0ZTMxNjU1NWI3NDY2NSIsImNhcGFiaWxpdGllcyI6WyJzZWVkYW5jZS1wcm92aWRlciJdfQ
 
@@ -28,7 +28,7 @@ target_branch: feature/migrate-seedance-provider
 
 # === Metadata ===
 change_name: migrate-seedance-provider
-last_transition: 2026-12-30T09:54:09.172Z
+last_transition: 2026-12-30T10:39:25.088Z
 last_transition_from: null
 last_transition_to: null
 

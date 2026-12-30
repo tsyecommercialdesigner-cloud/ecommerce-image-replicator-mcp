@@ -1,0 +1,10 @@
+{
+  "status": "pass",
+  "base": "f7f1f5ddf229ce33782b343523f3c3c8db7b4d12",
+  "head": "01f4d38aef53c62404e8ffd07db58ed2ce9b6d65",
+  "report": ".superpowers\\sdd\\reviews\\snapshots\\9e3f6ebd-b9f6-43a9-96b0-efdf4e24d437.md",
+  "report_sha256": "sha256:dce76e24674957793e6092ab25136628dbe01254214ecc2601533b5c92ebdf2b",
+  "plan_hash": "sha256:cc111520e0517c7fb9ce6a8d3bfe4601e6fb6d94c73ec25a59949fe74c900848",
+  "plan_revision": 3,
+  "recorded_at": "2026-12-30T10:33:10.202Z"
+}

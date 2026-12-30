@@ -46,3 +46,9 @@ uv run --offline --no-sync python -m pytest -q -p no:cacheprovider --tb=short te
 ```powershell
 uv run --offline --no-sync python -m pytest -q -p no:cacheprovider --tb=short tests/test_provider.py tests/test_analysis_recovery.py tests/test_adaptation.py tests/test_consumer_guide.py -k "lowprice or nb_preflight or actual_generation_prompt or upload_echo or redacted_failure or diagnostics or http_error or chat_upload or reconcile or partial_receipt or model_limits or vision_review or unknown_resolution or graph_restart_unknown or uncorrected_copy or global_replacements or verified_transcription or consumer_entries or valid_scene_with_stale or success_clears_active"
 ```
+
+## 本地归档 · 2026-12-30
+
+按首次执行基线 f7f1f5d 至 01f4d38 完成[正式评审](.superpowers/sdd/reviews/final.md)，结论为 pass。[seedance-provider 主规范](../../specs/seedance-provider/spec.md) 新增 4 项需求和 18 个场景，内容与增量一致。增量未指定 Purpose，沿用 Spec Superflow 默认说明。
+
+在 01f4d38 的干净临时工作树运行 workflow complete。离线缓存缺少 mypy 安装包，临时环境复用开发依赖，离线安装该提交的项目，核对源码路径和 Windows 适用的 97 项锁定版本一致。11 个相关模块 511 项通过，耗时 365.53 秒，退出 0。命令见本目录 .spec-superflow.yaml 的 test_result。工作流结论 verified，状态 closing。仅完成本地归档，保留功能分支。未请求真实供应商、修改生产安装、推送、合并或发布。
