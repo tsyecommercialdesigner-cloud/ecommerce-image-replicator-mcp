@@ -159,7 +159,7 @@ def test_routes_and_diff(tmp_path, monkeypatch):
     assert queued("dev", base)["required"] == ["windows"]
     assert queued("main", base)["required"] == ["windows", "linux"]
     doc = tmp_path / "README.md"
-    original = doc.read_text()
+    original = doc.read_text(encoding="utf8")
     for language, scope in [("bash", "docs"), ("unsupported", "regular")]:
         doc.write_text(original + f"\n```{language}\nif then\n```\n")
         assert policy.docs_only(["README.md"]) == (scope == "docs")
@@ -338,7 +338,7 @@ def test_project_pr_rules(branch):
 
 
 def test_triggers_and_gate():
-    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8"))
     events = wf[True]
     assert events["pull_request"]["branches"] == ["dev", "main"]
     assert set(events["pull_request"]["types"]) == {"opened", "reopened", "synchronize"}
@@ -398,7 +398,7 @@ def test_empty_report(tmp_path, n, skipped):
 
 @pytest.mark.regression
 def test_full_discovery_only():
-    assert "regression" in (ROOT / "pyproject.toml").read_text()
+    assert "regression" in (ROOT / "pyproject.toml").read_text(encoding="utf8")
 
 
 @pytest.mark.component
@@ -411,7 +411,7 @@ def test_incomplete_diff(monkeypatch):
 def test_each_category_required(tmp_path, monkeypatch, fault):
     import json
 
-    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8"))
     step = next(s for s in wf["jobs"]["checks"]["steps"] if s.get("id") == "report")
     code = step["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
     monkeypatch.chdir(tmp_path)
@@ -490,7 +490,7 @@ def test_plan_inputs(tmp_path, monkeypatch):
     for key in plan:
         assert v["digest"](raw) != v["digest"](v["canonical"]({**plan, key: "different"}))
     assert json.loads(raw)["inputs"]["tree"] == d
-    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
     assert "checks ${{ matrix.os }} ${{ needs.plan.outputs.digest }}" in text
     assert "name: quality" in text
 
@@ -508,3 +508,51 @@ def test_wrapper_failure_outside_repository(tmp_path, level):
         capture_output=True,
     )
     assert p.returncode == 19 and p.stdout.strip() == level
+
+
+def test_original_record_precedes_project_code():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8"))
+    steps = wf["jobs"]["plan"]["steps"]
+    record, preserve = steps[1:3]
+    assert (
+        record["if"]
+        == preserve["if"]
+        == "github.event_name == 'pull_request' && github.base_ref == 'main'"
+    )
+    assert record["name"] == "Record third-layer candidate"
+    assert preserve["name"] == "Preserve third-layer candidate"
+    assert (
+        preserve["with"]["name"] == "pr-candidate-v1-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    assert preserve["with"]["path"] == "${{ runner.temp }}/candidate.json"
+    assert steps[3]["id"] == "select"
+    assert "scripts/ci_policy.py" in steps[3]["run"]
+
+
+def test_local_template_inputs_are_checked(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import check_secrets
+    import ci_checks
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    monkeypatch.setattr(ci_checks, "ROOT", tmp_path)
+    monkeypatch.setattr(check_secrets, "ROOT", tmp_path)
+    monkeypatch.setattr(ci_checks, "changed", lambda *_: [])
+    monkeypatch.setattr(ci_checks, "command", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", ["ci_checks.py", "docs", "--all", "--base", "HEAD"])
+    for name in (
+        "GEMINI.md",
+        "windows-enterprise-runtime/IT-MANUAL.md",
+        "changes/test/specs/example/spec.md",
+        "specs/example/spec.md",
+    ):
+        doc = tmp_path / name
+        doc.parent.mkdir(parents=True, exist_ok=True)
+        doc.write_text("[missing](missing.md)\n" + "ghp_" + "a" * 35, encoding="utf8")
+        with pytest.raises(ValueError, match="Broken or unversioned"):
+            ci_checks.main()
+        with pytest.raises(SystemExit, match="Potential secrets"):
+            check_secrets.main()
+        doc.write_text("ok", encoding="utf8")
+    ci_checks.main()
+    check_secrets.main()

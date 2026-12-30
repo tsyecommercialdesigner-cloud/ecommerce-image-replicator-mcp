@@ -112,6 +112,8 @@ npm 用于安装普通版 pnpm，不因此引入 `package-lock.json`。既有 np
 
 ## Windows 发行与执行
 
+[Windows 安装 EXE](../engineering-practices/guide.md#windows-单文件安装与独立维护程序交付规范)应能双击启动，不让成员进入终端。优先随安装器交付已构建的 JavaScript 和必要资源。按实际封装验证动态加载、`.node` 模块与运行时 ABI。独立维护引擎在没有全局 Node.js、包管理器或应用 `node_modules` 时仍能运行。企业版应用复用获准环境，不在安装时切换全局 Node.js 版本。
+
 默认按[轻量内部分发](../engineering-practices/guide.md#轻量级内部分发与非集中管理终端兼容机制)在独立工作站复用兼容环境。采用标准环境时，获授权的维护者可按上述 IT 职责逐台准备。核实实际 Host 可找到 nvm 选定的运行时，检查全局前缀和项目依赖隔离。仅运行已构建产物时无须调用 pnpm。只在实际使用集中管理时追加受管路径和策略验证。
 
 当入口使用 npm 或 pnpm 时，核对 PowerShell 和实际 Host 分别解析到的命令与 Node.js 路径。若命中 `.ps1` 包装器，按有效策略验证脚本及其发布者。不得因脚本受阻自动改走其他包装器。自包含渠道验证随包运行时和原生模块，不要求成员补装包管理器。

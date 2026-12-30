@@ -126,17 +126,26 @@ def frozen(tag, artifact, run, attempt):
     return files
 
 
-def jobs_for(run_id, attempt):
-    path = f"actions/runs/{int(run_id)}/attempts/{int(attempt)}/jobs?per_page=100"
-    jobs = []
+def run_items(path, field):
+    """Read all pages of one run. Stop if the result changes during enumeration."""
+    rows = []
     page = 1
     while True:
         data = request(path if page == 1 else path + f"&page={page}")
-        jobs.extend(data["jobs"])
-        if len(jobs) == data["total_count"]:
-            return jobs
-        require(data["jobs"] and len(jobs) < data["total_count"])
+        if page == 1:
+            total = data["total_count"]
+        require(data["total_count"] == total and isinstance(data[field], list))
+        rows.extend(data[field])
+        if len(rows) == total:
+            require(len({row["id"] for row in rows}) == total)
+            return rows
+        require(data[field] and len(rows) < total)
         page += 1
+
+
+def jobs_for(run_id, attempt):
+    path = f"actions/runs/{int(run_id)}/attempts/{int(attempt)}/jobs?per_page=100"
+    return run_items(path, "jobs")
 
 
 def checked_jobs(run, names, jobs=None, *, steps=None):
@@ -241,6 +250,59 @@ def read_plan(run):
         return json.loads(z.read("candidate.json"))
 
 
+def original_record(run, plan, jobs, frozen):
+    """The event head is the source. The project plan head is the temporary merge."""
+    require(len(plan["sources"]) == 1 and run["head_sha"] == plan["sources"][0])
+    require(run["status"] == "completed")
+    require(
+        (run.get("head_repository") or {}).get("full_name") == REPO
+        and run.get("head_branch") == "dev"
+    )
+    expected = dict(
+        schema="pr-candidate-v1",
+        repository=REPO,
+        run=str(run["id"]),
+        attempt=str(run["run_attempt"]),
+        pr=str(plan["pr"]),
+        base=plan["base"],
+        head=plan["sources"][0],
+        candidate=plan["head"],
+        tree=plan["inputs"]["tree"],
+    )
+    names = [
+        "Record third-layer candidate",
+        "Preserve third-layer candidate",
+        "Select project checks",
+    ]
+    steps = next(job["steps"] for job in jobs if job["name"] == "plan")
+    ordered = sorted((step for step in steps if step["name"] in names), key=lambda s: s["number"])
+    require(
+        [s["name"] for s in ordered] == names and all(s["conclusion"] == "success" for s in ordered)
+    )
+    require(len({s["number"] for s in ordered}) == len(names))
+    if frozen is None:
+        name = f"pr-candidate-v1-{run['id']}-{run['run_attempt']}"
+        items = run_items(f"actions/runs/{run['id']}/artifacts?per_page=100", "artifacts")
+        matches = [item for item in items if item["name"] == name]
+        require(len(matches) == 1)
+        item = matches[0]
+        require(item["expired"] is False and item["workflow_run"]["id"] == run["id"])
+        raw = request(f"actions/artifacts/{int(item['id'])}/zip", True)
+        require(item["digest"] == "sha256:" + digest(raw))
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            require(z.namelist() == ["candidate.json"] and z.infolist()[0].file_size <= 4096)
+            frozen = dict(
+                id=item["id"], digest=item["digest"], record=json.loads(z.read("candidate.json"))
+            )
+    require(
+        type(frozen["id"]) is int
+        and frozen["id"] > 0
+        and re.fullmatch("sha256:[a-f0-9]{64}", frozen["digest"])
+    )
+    require(frozen["record"] == expected)
+    return frozen
+
+
 def valid_source(pr, branch, run):
     if run is not None:
         source = run.get("head_branch")
@@ -250,7 +312,7 @@ def valid_source(pr, branch, run):
     )
 
 
-def verify_merge(plan, target, *, pending=False, checked_at=None, run=None):
+def verify_merge(plan, target, *, pending=False, checked_at=None, run=None, original=False):
     branch, base, sources = plan["branch"], plan["base"], plan["sources"]
     require(
         branch in ("main", "dev")
@@ -279,6 +341,12 @@ def verify_merge(plan, target, *, pending=False, checked_at=None, run=None):
         if single:
             pr = request(f"pulls/{plan['pr']}")
             require(pr["number"] == plan["pr"] and pr["merged"])
+            if original:
+                require(
+                    pr["base"]["sha"] == base
+                    and pr["base"]["repo"]["full_name"] == REPO
+                    and pr["created_at"] <= run["created_at"] <= checked_at
+                )
         else:
             prs = request(f"commits/{current}/pulls")
             matches = [
@@ -326,7 +394,15 @@ def verify_current(plan: dict, run: dict) -> None:
 
 
 def verify_candidate(
-    run_id, target, plan=None, branch="main", *, before_merge=False, attempt=None, legacy=False
+    run_id,
+    target,
+    plan=None,
+    branch="main",
+    *,
+    before_merge=False,
+    attempt=None,
+    legacy=False,
+    replay=None,
 ):
     run = _run(run_id, attempt)
     require(
@@ -356,15 +432,41 @@ def verify_candidate(
             required.append("Verify clean managed installation (main integration)")
         steps.update(dict.fromkeys(checks, required))
     jobs = checked_jobs(run, ["plan", "quality", *checks], original, steps=steps)
+    proof = {}
+    if (
+        branch == "main"
+        and run["event"] == "pull_request"
+        and (replay is None or "original" in replay)
+    ):
+        proof["original"] = original_record(
+            run, plan, original, None if replay is None else replay["original"]
+        )
+    # main accepts only this repository's dev tree, including the last queued source.
+    # Keep the earlier evidence formats on their original verification path.
+    if branch == "main" and (replay is None or proof):
+        sha = plan["sources"][-1]
+        require(oid(sha, len(plan["head"])))
+        source = request("commits/" + sha)
+        require(source["sha"] == sha and source["commit"]["tree"]["sha"] == plan["inputs"]["tree"])
     if before_merge:
         require(target is None)
-        require(attempt is None or _run(run_id)["run_attempt"] == attempt)
         verify_current(plan, run)
     else:
         completed = next(j.get("completed_at") for j in original if j["name"] == "quality")
         require(bool(completed))
-        verify_merge(plan, target, checked_at=completed, run=None if legacy else run)
+        verify_merge(
+            plan, target, checked_at=completed, run=None if legacy else run, original=bool(proof)
+        )
+    if replay is None:
+        latest = _run(run_id)
+        require(
+            latest["run_attempt"] == run["run_attempt"]
+            and latest["status"] == "completed"
+            and latest["conclusion"] == "success"
+            and latest["head_sha"] == run["head_sha"]
+        )
     return dict(
+        **proof,
         plan=plan,
         jobs=jobs,
         job_id=jobs["quality"],
@@ -380,7 +482,12 @@ def candidate_evidence(candidate, sha, *, legacy):
     require(isinstance(candidate, dict) and "plan" in candidate and "jobs" in candidate)
     require(candidate["event"] in ("pull_request", "merge_group"))
     return verify_candidate(
-        candidate["run_id"], sha, candidate["plan"], attempt=candidate["attempt"], legacy=legacy
+        candidate["run_id"],
+        sha,
+        candidate["plan"],
+        attempt=candidate["attempt"],
+        legacy=legacy,
+        replay=candidate,
     )
 
 
@@ -443,6 +550,9 @@ def evidence(
     checksum = digest(canonical(items))
     summary = f"verify {sha} {checksum}"
     if kind == 3:
+        # v0.1.13 predates original records. Never infer legacy mode from missing assets.
+        if tag != "v0.1.13" and main["event"] == "pull_request":
+            require(isinstance(main.get("original"), dict))
         require(isinstance(publication, dict) and set(publication) == {"run_id", "attempt"})
         require(
             all(type(x) is int and x > 0 for x in publication.values())

@@ -4,7 +4,8 @@ on:
     inputs:
       tag: {description: Stable version tag, required: true, type: string}
       target_sha: {description: Full main commit, required: true, type: string}
-      candidate_run_id: {description: Successful main PR or merge group CI, required: true, type: string}
+      quality_run_id: {description: Successful main PR or merge group CI, type: string}
+      candidate_run_id: {description: Legacy alias for quality_run_id, type: string}
       draft_id: {description: Existing draft ID to resume, type: string, default: ''}
       action:
         type: choice
@@ -31,6 +32,7 @@ env:
   TAG: ${{ inputs.tag }}
   TARGET: ${{ inputs.target_sha }}
   CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
+  QUALITY_RUN_ID: ${{ inputs.quality_run_id }}
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -53,7 +55,7 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
       target_sha: ${{ inputs.target_sha }}
-      candidate: ${{ format('{0}-{1}', inputs.candidate_run_id, inputs.candidate_attempt) }}
+      candidate: ${{ format('{0}-{1}', inputs.quality_run_id || inputs.candidate_run_id, inputs.candidate_attempt) }}
   verify:
     name: release-quality
     needs: [plan, validate]
@@ -71,7 +73,7 @@ jobs:
           test "$PLAN" = success
           test "$VALIDATION" = success
           [[ "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]
-          echo "Validated $TAG at $TARGET · candidate $CANDIDATE_RUN/$CANDIDATE_ATTEMPT · validation $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT · artifact $ARTIFACT · SHA256 $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          echo "Validated $TAG at $TARGET · candidate ${QUALITY_RUN_ID:-$CANDIDATE_RUN}/$CANDIDATE_ATTEMPT · validation $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT · artifact $ARTIFACT · SHA256 $DIGEST" >> "$GITHUB_STEP_SUMMARY"
   publish:
     name: publish ${{ inputs.tag }} ${{ inputs.target_sha }} ${{ inputs.validation_run_id }}-${{ inputs.validation_attempt }}
     needs: plan

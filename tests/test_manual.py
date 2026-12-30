@@ -499,7 +499,7 @@ def test_project_reminders(tmp_path, monkeypatch):
 @pytest.mark.contract
 def test_shared_instructions_and_routes():
     instructions = (ROOT / "AGENTS.md").read_text("utf8")
-    for name in ("CLAUDE.md", "CONVENTIONS.md"):
+    for name in ("CLAUDE.md", "GEMINI.md", "CONVENTIONS.md"):
         assert "AGENTS.md#手册维护" in (ROOT / name).read_text("utf8")
     for token in ("--manual", "--offline", "PostToolUse", "人工复核", "全文复验"):
         assert token in instructions
