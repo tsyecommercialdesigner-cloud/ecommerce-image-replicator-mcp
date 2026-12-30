@@ -357,6 +357,7 @@ def validate(text, level, *, document=None, offline=False):
             "保留",
             "重启",
             "replicator://input-contract",
+            *(("ZHENZHEN_IMAGE_API_KEY", "seedance") if not copy or "Seedance" in text else ()),
             "ZHENZHEN_GEMINILLM_API_KEY",
             "ZHENZHEN_GPTIMAGEGEN_API_KEY",
         ),

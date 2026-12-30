@@ -1,4 +1,19 @@
-# 当前异步绘图契约
+# Seedance GPT Image 2.6 静态图
+
+按[素材上传约定](API-ENDPOINT-GEMINILLM.md)取得有序链接，用 `POST /v1/image/generations` 提交。`images` 首项为处理后的参考图，其余为产品图。最多 16 张，提示词最多 32000 字符，明确 `n=1` 和 `output_format=png`，不启用额外收费的提示词优化。
+
+- `zhenzhen-image-g-v2.6-flare` 和 `zhenzhen-image-g-v2.6-sunburst` 传精确 `size`，如 `1280x1600`，顶层 `resolution` 为 `2k`。
+- `zhenzhen-image-g-v2.6-lowprice` 同一画布传 `size=4:5`，`metadata.resolution=2k`，不发顶层 resolution。`9:21`、`1:2`、`2:1` 仅 1k 可用。
+
+按 `task_id`、`id` 或 `X-Task-Id` 取得唯一标识，冲突或结果不明停止提交。`GET /v1/image/generations/{task_id}` 读取 `data.status`。成功时优先 `data.result_url`，兼容 `data.data.content.image_url`。临时链接失效时沿原号查询，不重新绘图。详见[画布与恢复](WORKFLOW.md#几何变换)。当前仅验证静态请求契约与离线模拟响应，未实测成图。
+
+若响应头已经提供唯一可信的 `X-Task-Id`，读取正文中途超时仍按原号查询。补绑前会拒绝本工作区已知的旧供应商号码及其他操作的号码。经补绑或普通轮询确认成功后，后续相反的失败状态不会触发再次绘图。
+
+---
+
+> 以下是历史 T8 资料，仅供旧任务核对。新连接请使用上方 Seedance 契约。
+
+# T8 异步绘图契约
 
 2026-12-14 只读核对 [T8 公开模型目录](https://ai.t8star.org/api/pricing)。 六款均列为绘图及图像编辑。目录仅标注 openai，具体异步路径沿用本项目接口契约，尚未按型号在线验证。POST /v1/images/generations?async=true 传 model、size、prompt、image，取得 task_id 后 GET /v1/images/tasks/{task_id}。
 

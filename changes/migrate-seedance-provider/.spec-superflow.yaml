@@ -1,0 +1,67 @@
+# .spec-superflow.yaml — lightweight state machine
+# Progress and legacy approvals. Recover missing evidence; never infer approval from artifact existence.
+
+# === Core state ===
+state: closing
+workflow: full
+workflow_variant: planned
+completion_outcome: verified
+completion_reason: null
+revision: null
+
+# === Hashes (fast staleness detection) ===
+artifacts_hash: sha256:578d092994cfa80aec224f682f97f40174016bcd2d62b4d0bc87e2e90b878a64
+contract_hash: null
+
+# === Execution progress ===
+execution_mode: null
+execution_plan_hash: null
+execution_plan_revision: null
+batches_completed: 0
+test_result: pass: python -X utf8 -m pytest -q -rs -p no:cacheprovider --tb=short tests/test_provider.py tests/test_mcp.py tests/test_workflow.py tests/test_adaptation.py tests/test_analysis_recovery.py tests/test_contracts.py tests/test_postprocessing.py tests/test_consumer_guide.py tests/test_optional_limits.py tests/test_operational_limits.py tests/test_manual.py
+spec_merged: true
+spec_publication_receipt: eyJ2ZXJzaW9uIjoxLCJzb3VyY2VfaGFzaCI6InNoYTI1NjowZGQzY2I4YzU0NjIyZjk1NzY1ZmMwODU1NmViMjY4YjE3YTkwMjI3YjNhMjRlYjVmMzQ1YjgyOTU0MDMxNjE0IiwiYmFzZWxpbmVfYmVmb3JlX2hhc2giOiJzaGEyNTY6NzgzNTQ2OWIxMjhmZGE2OTBlOTQ0YjZhZWRmYmZkYjkwZTU4YmYzZjQ2MjI5N2U4NTg1NWQ5OWZhNGNiOWU2ZSIsImJhc2VsaW5lX2FmdGVyX2hhc2giOiJzaGEyNTY6ZGI0ODhiYjU2MGJjNDcxNDkyMTNiNGMzMWI3NWU5Njg2NzhiNmY3YTMxNDRjNmQ3Njk0ZTMxNjU1NWI3NDY2NSIsImNhcGFiaWxpdGllcyI6WyJzZWVkYW5jZS1wcm92aWRlciJdfQ
+
+# === Review anchor (recorded on the first entry into executing) ===
+review_base: f7f1f5ddf229ce33782b343523f3c3c8db7b4d12
+target_branch: feature/migrate-seedance-provider
+
+# === Metadata ===
+change_name: migrate-seedance-provider
+last_transition: 2026-12-30T10:39:25.088Z
+last_transition_from: null
+last_transition_to: null
+
+# === Decision points ===
+dp_0_result: null
+dp_0_timestamp: null
+dp_0_decisions: null
+dp_0_confirmed: null
+dp_1_result: null
+dp_1_timestamp: null
+dp_1_decisions: null
+dp_1_confirmed: null
+dp_2_result: null
+dp_2_timestamp: null
+dp_2_decisions: null
+dp_2_confirmed: null
+dp_3_result: null
+dp_3_timestamp: null
+dp_3_decisions: null
+dp_3_confirmed: null
+dp_4_result: null
+dp_4_timestamp: null
+dp_4_decisions: null
+dp_4_confirmed: null
+dp_5_result: null
+dp_5_timestamp: null
+dp_5_decisions: null
+dp_5_confirmed: null
+dp_6_result: null
+dp_6_timestamp: null
+dp_6_decisions: null
+dp_6_confirmed: null
+dp_7_result: null
+dp_7_timestamp: null
+dp_7_decisions: null
+dp_7_confirmed: null

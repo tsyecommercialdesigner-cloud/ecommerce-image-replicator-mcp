@@ -164,8 +164,32 @@ async def test_official_mcp_client_stdio_contracts(workspace):
             resource = await client.read_resource("replicator://input-contract")
             contract = json.loads(resource.contents[0].text)
             image_model = contract["run_options_schema"]["properties"]["image_model"]
-            assert image_model["default"] == "gpt-image-2.6-flare"
-            assert image_model["enum"] == ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]
+            assert (
+                contract["run_options_schema"]["properties"]["review_mode"]["default"] == "manual"
+            )
+            assert (
+                contract["analysis_recovery_update_schema"]["properties"]["target_image_model"][
+                    "anyOf"
+                ][0]["enum"]
+                == image_model["enum"]
+            )
+            assert (
+                contract["credential_name"] == "ZHENZHEN_IMAGE_API_KEY"
+                and contract["provider"] == "seedance"
+            )
+            assert image_model["default"] == "zhenzhen-image-nb-3"
+            assert image_model["enum"] == [
+                "zhenzhen-image-nb-3",
+                "zhenzhen-image-g-v2.6-flare",
+                "zhenzhen-image-nb-3-lowprice",
+                "zhenzhen-image-g-v2.6-sunburst",
+                "zhenzhen-image-g-v2.6-lowprice",
+            ]
+            assert contract["analysis_models"] == {
+                "primary": "zhenzhen/gm-4-hydrogen",
+                "backup": "zhenzhen/gm-helium",
+                "review": "zhenzhen/gm-4-hydrogen",
+            }
             assert contract["alignment_policy"] == "reference-creative-v1"
             assert contract["proxy_mode"] == "environment"
             assert contract["no_proxy_compatibility"] == "httpx-bracketed-ipv6-v1"
@@ -314,7 +338,7 @@ async def test_stdio_offline_recovery_and_migration_after_restart(workspace):
                 t = m["thread_id"]
                 update = {"image_id": m["jobs"][0]["image_id"], "retry_kinds": ["visual"]}
                 if m is parent:
-                    update["target_image_model"] = "gpt-image-2.6-flare"
+                    update["target_image_model"] = "zhenzhen-image-g-v2.6-flare"
                 view = await client.call_tool("preflight_run", {"thread_id": t})
                 assert view.structured_content["provider_requests"] == 0
                 out = await client.call_tool(
@@ -521,7 +545,9 @@ async def test_stdio_sparse_history(workspace):
                 "prepare_analysis_recovery",
                 {
                     "thread_id": t,
-                    "updates": [{"image_id": iid, "target_image_model": "gpt-image-2.6-flare"}],
+                    "updates": [
+                        {"image_id": iid, "target_image_model": "zhenzhen-image-g-v2.6-flare"}
+                    ],
                     "request_id": "blocked",
                 },
             )
@@ -571,7 +597,7 @@ async def test_stdio_broken_destinations(workspace):
                         "updates": [
                             {
                                 "image_id": parent["jobs"][0]["image_id"],
-                                "target_image_model": "gpt-image-2.6-flare",
+                                "target_image_model": "zhenzhen-image-g-v2.6-flare",
                             }
                         ],
                     },

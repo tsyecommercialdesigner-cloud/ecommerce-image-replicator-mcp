@@ -435,7 +435,7 @@ async def test_http_evidence_and_recovery(setup_recovery, status):
         assert row["http_status"] == status
         assert row["terminal_http"] is terminal
         assert row["diagnostic_id"] == "safe-id"
-        assert row["model"] == ("gemini-4-hydrogen" if terminal else "gemini-4-neon")
+        assert row["model"] == ("zhenzhen/gm-4-hydrogen" if terminal else "zhenzhen/gm-helium")
         assert row["attempts"] == (1 if terminal else 6)
     assert not provider.submissions
     update = AnalysisRecoveryUpdate(image_id=job["image_id"], retry_kinds=["text"])
@@ -538,7 +538,7 @@ async def test_legacy_attempts_survive_restart(setup_recovery, invalid):
         assert not provider.analysis
     else:
         await restarted.describe_text(state)
-        assert [b["model"] for b in provider.analysis] == ["gemini-4-neon"]
+        assert [b["model"] for b in provider.analysis] == ["zhenzhen/gm-helium"]
         new = analysis_key(service.settings, "text", [job], TextBatch.model_json_schema())
         saved = service.journal.get("llm", new)
         assert saved["attempts"] == 4 and "error" not in saved
@@ -567,7 +567,7 @@ async def test_ten_text_outages_one_recovery(setup_recovery):
     assert all(
         b["response_format"]["json_schema"]["name"] == "text_batch" for b in provider.analysis
     )
-    assert sum(b["model"] == "gemini-4-neon" for b in provider.analysis) == 30
+    assert sum(b["model"] == "zhenzhen/gm-helium" for b in provider.analysis) == 30
     update = AnalysisRecoveryUpdate(image_id=jobs[0]["image_id"], retry_kinds=["text"])
     child = service.recover_analysis(thread, [update], "recover-one")
     provider.analyze = original
@@ -576,10 +576,11 @@ async def test_ten_text_outages_one_recovery(setup_recovery):
     assert service.status(thread)["jobs"][1:] == jobs[1:]
 
 
-async def test_legacy_v2_receipts_without_checkpoints(setup_recovery):
+@pytest.mark.parametrize("old_model", ["gpt-image-2.5-sunburst", "gpt-image-2.6-flare"])
+async def test_legacy_v2_receipts_without_checkpoints(setup_recovery, old_model):
     service, workflow, provider = setup_recovery
     manifest = freeze(workflow.root, RunOptions())
-    manifest["options"]["image_model"] = "gpt-image-2.5-sunburst"
+    manifest["options"]["image_model"] = old_model
     thread = manifest["thread_id"]
     for i, status in enumerate(["pending", "unknown"]):
         key = str(i) * 64
@@ -600,10 +601,12 @@ async def test_legacy_v2_receipts_without_checkpoints(setup_recovery):
     for _ in range(2):
         await workflow.execute(manifest)
         jobs = service.status(thread)["jobs"]
-        assert jobs[0]["generation_status"] == "generated"
+        assert jobs[0]["status"] == "pending"
         assert jobs[1]["status"] == "unknown"
-        assert jobs[2]["recovery_action"] == "prepare_unsubmitted_images_with_2_6_and_authorize"
-    assert queries == ["old"] and not provider.analysis and not provider.submissions
+        assert (
+            jobs[2]["recovery_action"] == "prepare_unsubmitted_images_with_seedance_and_authorize"
+        )
+    assert not queries and not provider.analysis and not provider.submissions
     assert service.manifest(thread) == manifest
 
 
@@ -651,11 +654,13 @@ async def test_migrate_scoped_chain(setup_recovery, exhausted, entry):
         t = child["thread_id"]
     s = Service(Settings(w.root, w.root, max_output_tokens=4096, poll_seconds=0))
     w = ImageWorkflow(s.settings, s.journal, p)
-    no_retry = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    no_retry = AnalysisRecoveryUpdate(
+        image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare"
+    )
     assert s.recover_analysis(t, [no_retry], "unselected")["status"] == "preflight_failed"
     assert not s.journal.records("migration_link")
     update = AnalysisRecoveryUpdate(
-        image_id=iid, target_image_model="gpt-image-2.6-flare", retry_kinds=["visual"]
+        image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare", retry_kinds=["visual"]
     )
     out = s.recover_analysis(t, [update], "move")
     migrated = s.manifest(out["thread_id"])
@@ -664,7 +669,9 @@ async def test_migrate_scoped_chain(setup_recovery, exhausted, entry):
     assert Service(s.settings).recover_analysis(t, [update], "move")["idempotent"]
     with pytest.raises(RecoveryRejected, match="different updates"):
         s.recover_analysis(
-            t, [update.model_copy(update={"target_image_model": "gpt-image-2.6-sunburst"})], "move"
+            t,
+            [update.model_copy(update={"target_image_model": "zhenzhen-image-g-v2.6-sunburst"})],
+            "move",
         )
     assert not p.analysis and not p.submissions
     from unittest.mock import AsyncMock
@@ -699,7 +706,7 @@ def test_migration_conflicts(setup_recovery, problem):
                 m["jobs"][0]["sha256"] = "0" * 64
             s.journal.put("manifest", m["thread_id"], m)
     update = AnalysisRecoveryUpdate(
-        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+        image_id=child["jobs"][0]["image_id"], target_image_model="zhenzhen-image-g-v2.6-flare"
     )
     with pytest.raises(RecoveryRejected):
         s.recover_analysis(t, [update], "move")
@@ -716,11 +723,11 @@ async def test_migrate_remaining_attempts(setup_recovery):
         {"attempts": 3, "failure_history": [{"attempt": 3, "http_status": 503}], "error": "503"},
     )
     update = AnalysisRecoveryUpdate(
-        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-sunburst"
+        image_id=child["jobs"][0]["image_id"], target_image_model="zhenzhen-image-g-v2.6-sunburst"
     )
     out = s.recover_analysis(child["thread_id"], [update], "remaining")
     await w.execute(s.manifest(out["thread_id"]))
-    assert p.analysis[0]["model"] == "gemini-4-neon"
+    assert p.analysis[0]["model"] == "zhenzhen/gm-helium"
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -823,7 +830,7 @@ async def test_unknown_resolution(setup_recovery, kind, verified):
         s.recover_analysis(t, [u], "repeat")
     assert not p.analysis and not p.submissions
     await w.execute(s.manifest(child))
-    assert [b["model"] for b in p.analysis] == ([] if verified else ["gemini-4-neon"])
+    assert [b["model"] for b in p.analysis] == ([] if verified else ["zhenzhen/gm-helium"])
     assert len(p.submissions) == 1 and s.journal.get("llm", key)["attempts"] == 3
 
 
@@ -834,7 +841,7 @@ def test_unknown_migration_and_stale_confirmation(setup_recovery):
     key = seed_analysis(s, m, "visual", {"attempts": 6})
     token = s.preflight(m["thread_id"], [iid])["jobs"][0]["analysis"]["visual"]["attempt_id"]
     u = AnalysisRecoveryUpdate(
-        image_id=iid, target_image_model="gpt-image-2.6-flare", retry_kinds=["visual"]
+        image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare", retry_kinds=["visual"]
     )
     with pytest.raises(RecoveryRejected):
         s.recover_analysis(parent["thread_id"], [u], "move")
@@ -900,7 +907,7 @@ async def test_unknown_sixth_attempt_needs_explicit_reset(setup_recovery):
     child = s.recover_analysis(t, [update], "explicit")
     assert not p.analysis and not p.submissions
     await w.execute(s.manifest(child["thread_id"]))
-    assert [b["model"] for b in p.analysis] == ["gemini-4-hydrogen"]
+    assert [b["model"] for b in p.analysis] == ["zhenzhen/gm-4-hydrogen"]
     assert len(p.submissions) == 1
 
 
@@ -960,7 +967,7 @@ def test_direct_child_requires_proven_origin(setup_recovery, fault):
     else:
         s.journal.put("analysis_recovery_link", t + ":0", {"recovery_thread_id": "f" * 64})
     u = AnalysisRecoveryUpdate(
-        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+        image_id=child["jobs"][0]["image_id"], target_image_model="zhenzhen-image-g-v2.6-flare"
     )
     before = dict(s.journal.records("manifest"))
     with pytest.raises(RecoveryRejected):
@@ -1094,7 +1101,7 @@ def test_unverifiable_nondefault_legacy_result_blocks_migration(setup_recovery):
     iid = child["jobs"][0]["image_id"]
     old = Service(Settings(w.root, w.root, max_output_tokens=1234))
     seed_analysis(old, child, "text", {"attempts": 1, "result": [{"image_id": iid, "texts": []}]})
-    update = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    update = AnalysisRecoveryUpdate(image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare")
     with pytest.raises(RecoveryRejected, match="historical analysis result contract"):
         s.recover_analysis(parent["thread_id"], [update], "unknown-key")
     assert not s.journal.records("migration_link") and not p.analysis and not p.submissions
@@ -1144,7 +1151,7 @@ async def test_sparse_history_after_cap_change(setup_recovery, kind, entry, memb
     original = old.preflight(tid)["jobs"][0]["analysis"][kind]
     assert original["status"] == ("blocked" if kind == "visual" else "outcome_unknown")
     target = (parent, child)[entry]["thread_id"]
-    update = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    update = AnalysisRecoveryUpdate(image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare")
     with pytest.raises(RecoveryRejected, match="historical"):
         s.recover_analysis(target, [update], "unsafe")
     assert s.preflight(tid)["jobs"][0]["error_code"] == "unverified_analysis_history"
@@ -1299,7 +1306,9 @@ async def test_stage9_frozen_evidence(setup_recovery, verified, cap):
             "attempt_id"
         ]
         opts = dict(unknown_attempts={"text": token}, verified_text=data)
-    u = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare", **opts)
+    u = AnalysisRecoveryUpdate(
+        image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare", **opts
+    )
     t = Service(old).recover_analysis(parent["thread_id"], [u], "move")["thread_id"]
     cfg = Settings(w.root, w.root, max_output_tokens=cap, poll_seconds=0)
     row = Service(cfg).preflight(t)["jobs"][0]
@@ -1321,7 +1330,7 @@ async def test_stage9_forward_loss(setup_recovery, migration):
     s, w, p = setup_recovery
     if migration:
         _, m = old_lineage(s)
-        opts = dict(target_image_model="gpt-image-2.6-flare")
+        opts = dict(target_image_model="zhenzhen-image-g-v2.6-flare")
     else:
         m = freeze(w.root, RunOptions())
         s.journal.put("manifest", m["thread_id"], m)
@@ -1374,7 +1383,7 @@ def test_stage9_prepare_race_rolls_back(setup_recovery, monkeypatch):
 
     monkeypatch.setattr(recovery, "preflight", changed)
     u = AnalysisRecoveryUpdate(
-        image_id=child["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+        image_id=child["jobs"][0]["image_id"], target_image_model="zhenzhen-image-g-v2.6-flare"
     )
     with pytest.raises(RecoveryRejected, match="evidence changed"):
         s.recover_analysis(t, [u], "race")
@@ -1403,14 +1412,14 @@ def test_stage9_receipt_matrix(setup_recovery, receipt, expected):
     _, child = old_lineage(s)
     t = child["thread_id"]
     iid = child["jobs"][0]["image_id"]
-    u = AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")
+    u = AnalysisRecoveryUpdate(image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare")
     if receipt is not None:
         s.journal.put("run_job", t + ":0", {"key": "f" * 64})
         s.journal.put("image", "f" * 64, receipt)
     row = s.preflight(t)["jobs"][0]
     if expected == "analysis_required":
         assert row["status"] == "blocked"
-        assert row["recovery_action"] == "prepare_unsubmitted_images_with_2_6_and_authorize"
+        assert row["recovery_action"] == "prepare_unsubmitted_images_with_seedance_and_authorize"
         assert row["analysis"]["text"]["status"] == expected
         assert s.recover_analysis(t, [u], "move")["status"] == "recovery_prepared"
     else:
@@ -1456,7 +1465,11 @@ async def test_stage10_partial_intent(setup_recovery, shape):
         with pytest.raises(RecoveryRejected, match="historical"):
             s.recover_analysis(
                 source["thread_id"],
-                [AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")],
+                [
+                    AnalysisRecoveryUpdate(
+                        image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare"
+                    )
+                ],
                 "move",
             )
     new = freeze(w.root, RunOptions(selected_image_ids=[iid]))
@@ -1469,7 +1482,7 @@ def test_stage10_target_receipt(setup_recovery):
     parent, m = old_lineage(s)
     t = m["thread_id"]
     u = AnalysisRecoveryUpdate(
-        image_id=m["jobs"][0]["image_id"], target_image_model="gpt-image-2.6-flare"
+        image_id=m["jobs"][0]["image_id"], target_image_model="zhenzhen-image-g-v2.6-flare"
     )
     prepared = s.recover_analysis(t, [u], "move")
     target = prepared["thread_id"]
@@ -1524,10 +1537,192 @@ async def test_stage10_bad_history(setup_recovery, attempts, history):
     with pytest.raises(RecoveryRejected, match="missing_image_receipt"):
         s.recover_analysis(
             t,
-            [AnalysisRecoveryUpdate(image_id=iid, target_image_model="gpt-image-2.6-flare")],
+            [
+                AnalysisRecoveryUpdate(
+                    image_id=iid, target_image_model="zhenzhen-image-g-v2.6-flare"
+                )
+            ],
             "bad",
         )
     assert (await w.execute(freeze(w.root, RunOptions(selected_image_ids=[iid]))))[
         "status"
     ] == "blocked"
     assert not p.analysis and not p.submissions and s.journal.get("image", "a" * 64) == record
+
+
+async def test_t8_non_square_verified_analysis_survives_new_canvas(setup_recovery):
+    from image_replicator.storage import digest
+
+    s, w, p = setup_recovery
+    Image.new("RGB", (790, 857)).save(w.root / "references/images_1/1.png")
+    m = freeze(w.root, RunOptions())
+    m.pop("thread_id")
+    m["options"]["image_model"] = "gpt-image-2.6-flare"
+    m["jobs"] = m["jobs"][:1]
+    m["jobs"][0].pop("canvas_model", None)
+    iid = m["jobs"][0]["image_id"]
+    tid = m["thread_id"] = digest(m)
+    s.journal.put("manifest", tid, m)
+    record = {"attempts": 1, "result": [{"image_id": iid, "texts": []}]}
+    key = seed_analysis(s, m, "text", record, model="gemini-4-hydrogen")
+    update = AnalysisRecoveryUpdate(image_id=iid, target_image_model="zhenzhen-image-nb-3")
+    migrated = s.recover_analysis(tid, [update], "move")
+    assert migrated["status"] == "recovery_prepared", migrated
+    assert not p.analysis and not p.submissions
+    child = s.manifest(migrated["thread_id"])
+    result = await w.execute(child)
+    assert result["generation_complete"], result
+    assert [b["response_format"]["json_schema"]["name"] for b in p.analysis] == ["visual_batch"]
+    assert s.journal.get("llm", key) == record and len(p.submissions) == 1
+    with Image.open(w.root / result["artifacts"][0]) as img:
+        assert img.size == (790, 857)
+
+
+@pytest.mark.parametrize("reason", ["images", "prompt", "bytes"])
+async def test_nb_preflight_limits_before_analysis(setup_recovery, reason):
+    service, workflow, provider = setup_recovery
+    manifest = freeze(workflow.root, RunOptions(image_model="zhenzhen-image-nb-3-lowprice"))
+    manifest["jobs"] = manifest["jobs"][:1]
+    if reason == "images":
+        manifest["products"] *= 14
+    elif reason == "bytes":
+        path = workflow.root / "oversize.png"
+        path.write_bytes(bytes(10 * 1024 * 1024 + 1))
+        manifest["products"][0]["path"] = str(path)
+    else:
+        manifest["jobs"][0]["delta"].update(texts=[], scene="x" * 5001)
+    service.journal.put("manifest", manifest["thread_id"], manifest)
+    row = service.preflight(manifest["thread_id"])["jobs"][0]
+    assert row["error_code"] == "model_input_limit" and row["status"] == "blocked"
+    result = await workflow.execute(manifest)
+    assert not result["generation_complete"] and not provider.analysis and not provider.submissions
+
+
+@pytest.mark.parametrize("cached", ["text", "visual", None])
+@pytest.mark.parametrize("over_limit", [True, False])
+async def test_lowprice_partial_analysis_budget(setup_recovery, cached, over_limit):
+    from image_replicator.inputs import inspect_images
+    from image_replicator.provider import PRIMARY_MODEL
+
+    service, workflow, provider = setup_recovery
+    root = workflow.root
+    Image.new("RGB", (790, 857)).save(root / "references/images_1/1.png")
+    iid = inspect_images(root)[0]["image_id"]
+    delta = {"instruction": "暖橙配色，保留整体布局。"}
+    (root / "prompts/images_1.json").write_text(canonical([delta] * 3), encoding="utf-8")
+    options = RunOptions(image_model="zhenzhen-image-nb-3-lowprice", selected_image_ids=[iid])
+    manifest = freeze(root, options)
+    tid = manifest["thread_id"]
+    service.journal.put("manifest", tid, manifest)
+    texts = [
+        {
+            "content": f"第{i}条：厨房清洁演示",
+            "css": "font-size:28px; color:#999",
+            "box": {"x": 20.0, "y": i * 24.0, "width": 100.0, "height": 25.0},
+        }
+        for i in range(34 if over_limit and cached != "visual" else 12)
+    ]
+    scene = "清洁演示" * 1000 if over_limit and cached == "visual" else "清洁演示"
+    results = {"text": {"texts": texts}, "visual": {"scene": scene}}
+    if cached:
+        record = {"attempts": 1, "result": [{"image_id": iid, **results[cached]}]}
+        key = seed_analysis(service, manifest, cached, record, model=PRIMARY_MODEL)
+
+    prepared, calls = [], []
+
+    async def prepare(body):
+        prepared.append(body["model"])
+        return body
+
+    async def analyze(body):
+        kind = body["response_format"]["json_schema"]["name"].removesuffix("_batch")
+        calls.append(kind)
+        return canonical({"images": [{"image_id": iid, **results[kind]}]})
+
+    provider.prepare_request = prepare
+    provider.analyze = analyze
+    pre = service.preflight(tid)["jobs"][0]
+    result = await workflow.execute(manifest)
+    if cached:
+        assert service.journal.get("llm", key) == record
+    if over_limit:
+        assert calls == ([] if cached else ["text"])
+        assert prepared == ([] if cached else [PRIMARY_MODEL])
+        assert not provider.submissions
+        assert service.journal.get("job_result", tid + ":0")["error_code"] == "model_input_limit"
+        if cached:
+            assert pre["status"] == "blocked" and pre["error_code"] == "model_input_limit"
+    else:
+        assert pre["status"] == "analysis_required"
+        assert calls == [kind for kind in results if kind != cached]
+        assert result["generation_complete"] and len(provider.submissions) == 1
+
+
+@pytest.mark.parametrize("size", [5000, 5001])
+async def test_lowprice_cached_text_minimum_scene(setup_recovery, size):
+    from image_replicator.design import generation_prompt, resolve_design
+    from image_replicator.inputs import inspect_images
+    from image_replicator.provider import PRIMARY_MODEL
+
+    service, workflow, provider = setup_recovery
+    model = "zhenzhen-image-nb-3-lowprice"
+    iid = inspect_images(workflow.root)[0]["image_id"]
+    options = RunOptions(image_model=model, selected_image_ids=[iid])
+    manifest = freeze(workflow.root, options)
+    job = prepare_reference(workflow.root, manifest["jobs"][0])
+    text = {"image_id": job["image_id"], "texts": []}
+    plan = resolve_design(job, manifest["product_context"], text, {"scene": "x"})
+    extra = size - len(generation_prompt(plan, job["transform"], model))
+    (workflow.root / "prompts/images_1.json").write_text(
+        canonical([{"instruction": "橙" * extra}, {}, {}]), encoding="utf-8"
+    )
+    manifest = freeze(workflow.root, options)
+    tid = manifest["thread_id"]
+    service.journal.put("manifest", tid, manifest)
+    seed_analysis(service, manifest, "text", {"attempts": 1, "result": [text]}, model=PRIMARY_MODEL)
+
+    async def shortest_scene(body):
+        provider.analysis.append(body)
+        return canonical({"images": [{"image_id": job["image_id"], "scene": "x"}]})
+
+    provider.analyze = shortest_scene
+    pre = service.preflight(tid)["jobs"][0]
+    result = await workflow.execute(manifest)
+    if size == 5000:
+        assert pre["status"] == "analysis_required" and result["generation_complete"]
+        assert len(provider.analysis) == 1 and len(provider.submissions[0]["prompt"]) == size
+    else:
+        assert not provider.analysis and not provider.submissions
+        assert pre["error_code"] == "model_input_limit"
+
+
+async def test_follow_existing_t8_migration_to_seedance(setup_recovery):
+    from image_replicator.storage import digest
+
+    s, w, p = setup_recovery
+    parent, child = old_lineage(s)
+    iid = child["jobs"][0]["image_id"]
+    tid = child["thread_id"]
+    mid = copy.deepcopy(child)
+    mid.pop("thread_id")
+    mid["parent_thread_id"] = tid
+    mid["options"]["image_model"] = "gpt-image-2.6-sunburst"
+    mid["migration_sources"] = {iid: tid}
+    next_id = mid["thread_id"] = digest(mid)
+    s.journal.put("manifest", next_id, mid)
+    s.journal.put("migration_link", tid + ":0", {"recovery_thread_id": next_id})
+    assert (
+        s.preflight(next_id)["jobs"][0]["recovery_action"]
+        == "prepare_unsubmitted_images_with_seedance_and_authorize"
+    )
+    u = AnalysisRecoveryUpdate(image_id=iid, target_image_model="zhenzhen-image-nb-3")
+    moved = s.recover_analysis(next_id, [u], "explicit")
+    assert moved["status"] == "recovery_prepared" and not p.submissions
+    for source, target in (
+        (parent["thread_id"], tid),
+        (tid, next_id),
+        (next_id, moved["thread_id"]),
+    ):
+        assert s.preflight(source)["jobs"][0]["recovery_thread_id"] == target
+    assert (await w.execute(s.manifest(moved["thread_id"])))["generation_complete"]
+    assert len(p.submissions) == 1

@@ -2,26 +2,28 @@
 
 import asyncio
 import base64
+import hashlib
 import ipaddress
+import re
 import socket
+from copy import deepcopy
 from pathlib import Path
+from time import monotonic
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
 from .config import KEYS, Settings
-from .diagnostics import record_llm_error
+from .diagnostics import record_llm_error, redact_error
 from .network import create_http_client
 from .storage import atomic_write, canonical, strict_json
 
-PRIMARY_MODEL = "gemini-4-hydrogen"
-BACKUP_MODEL = "gemini-4-neon"
+PRIMARY_MODEL = "zhenzhen/gm-4-hydrogen"
+BACKUP_MODEL = "zhenzhen/gm-helium"
+REVIEW_MODEL = PRIMARY_MODEL
+T8_PRIMARY = "gemini-4-hydrogen"
 LEGACY_PRIMARY = "gemini-3.8-flash"
-
-
-def image_request_model(model: str) -> str:
-    # Avoid the provider appending a second -4k to Flare on large canvases.
-    return "gpt-image-2.6-flare" if model == "gpt-image-2.6-flare-4k" else model
 
 
 def analysis_model(attempt: int) -> str:
@@ -38,6 +40,48 @@ class SubmissionUnknown(Exception):
 
 class ProviderFailure(Exception):
     pass
+
+
+class ModelLimit(ProviderFailure):
+    def __init__(self, image_id: str, reason: str):
+        self.diagnostic = {
+            "phase": "input_preflight",
+            "error_code": "model_input_limit",
+            "detail": reason,
+            "recovery_action": "adjust_inputs_before_prepare",
+        }
+        super().__init__(f"{image_id}: {reason}")
+
+
+def check_image_limits(
+    family: str, job: dict, products: list[dict], prompt: str | None = None
+) -> None:
+    if not family.startswith("zhenzhen-"):
+        return
+    nb = family.startswith("zhenzhen-image-nb-")
+    chars = (5000 if family.endswith("-lowprice") else 10000) if nb else 32000
+    count = 14 if nb else 16
+    paths = job.get("generation_paths")
+    if (len(paths) if paths else 1 + len(products)) > count or (
+        prompt is not None and (not prompt.strip() or len(prompt) > chars)
+    ):
+        raise ModelLimit(
+            job["image_id"],
+            f"{family} requires 1–{chars} prompt characters and at most {count} images",
+        )
+    mb = upload_limit(family)
+    sizes = [Path(item["path"]).stat().st_size for item in products]
+    sizes.append(
+        len(job["prepared_png"])
+        if "prepared_png" in job
+        else Path(job["prepared_path"]).stat().st_size
+    )
+    if max(sizes) > mb * 1024 * 1024:
+        raise ModelLimit(job["image_id"], f"{family} allows at most {mb} MB per image")
+
+
+def upload_limit(model: str) -> int:
+    return 10 if model == "zhenzhen-image-nb-3-lowprice" else 50
 
 
 class LLMHTTPFailure(ProviderFailure):
@@ -175,10 +219,85 @@ class Provider:
         self.keys = keys
         self.client = client if client is not None else create_http_client(settings)
 
+        self.uploads: dict[bytes, tuple[float, str]] = {}
+        self.upload_lock = asyncio.Lock()
+
+    async def upload(self, content: bytes, mime: str) -> str:
+        key = hashlib.sha256(content).digest()
+        async with self.upload_lock:
+            start = monotonic()
+            expires, url = self.uploads.get(key, (0, ""))
+            if expires > start:
+                return url
+            try:
+                response = await self.client.post(
+                    self.settings.base_url + "/v1/files/upload",
+                    files={"file": ("image." + mime.split("/")[-1], content, mime)},
+                    headers={"Authorization": "Bearer " + self.keys[KEYS[0]]},
+                )
+                if not response.is_success:
+                    raise ProviderFailure(
+                        f"Upload HTTP {response.status_code}; no generation submitted"
+                    )
+                result = response.json()
+                url = result["url"]
+                ttl = result.get("expires_in", 86400)
+                if (
+                    not isinstance(url, str)
+                    or type(ttl) is not int
+                    or ttl <= 0
+                    or result.get("file_type", "image") != "image"
+                ):
+                    raise ValueError()
+                parsed = urlsplit(url)
+                if (
+                    parsed.scheme != "https"
+                    or not parsed.hostname
+                    or parsed.username
+                    or parsed.password
+                ):
+                    raise ValueError()
+            except (ValueError, TypeError, KeyError, httpx.HTTPError):
+                raise ProviderFailure(
+                    "Image upload unavailable or invalid; no generation submitted"
+                ) from None
+            self.uploads[key] = (start + ttl - min(60, ttl // 10), url)
+            return url
+
+    async def prepare_request(self, body: dict) -> dict:
+        """Resolve local data only at the HTTP boundary, outside the durable request identity."""
+        wire = deepcopy(body)
+        images = wire.get("images", [])
+        slots: list[tuple[Any, int | str]] = [(images, i) for i in range(len(images))]
+        for message in wire.get("messages", []):
+            if isinstance(message.get("content"), list):
+                slots.extend(
+                    (part["image_url"], "url")
+                    for part in message["content"]
+                    if part.get("type") == "image_url"
+                )
+        limit = upload_limit(wire.get("model", ""))
+        pending = []
+        for container, index in slots:
+            value = container[index]
+            if value.startswith("https://"):
+                continue
+            header, _, encoded = value.partition(",")
+            if header not in ("data:image/png;base64", "data:image/jpeg;base64"):
+                raise ProviderFailure("Invalid local image format")
+            data = base64.b64decode(encoded, validate=True)
+            if not data or len(data) > limit * 1024 * 1024:
+                raise ProviderFailure(f"Invalid image or exceeds {limit} MB")
+            pending.append((container, index, data, header[5:-7]))
+        for container, index, data, mime in pending:
+            container[index] = await self.upload(data, mime)
+        return wire
+
     async def close(self):
         await self.client.aclose()
 
     async def analyze(self, body: dict) -> str:
+        body = await self.prepare_request(body)
         if self.settings.request_exceeds_limit(len(canonical(body).encode())):
             raise ProviderFailure("Analysis request exceeds configured byte limit")
         response = await self.client.post(
@@ -196,52 +315,94 @@ class Provider:
             raw = choice["message"]["content"]
             if not isinstance(raw, str):
                 raise ValueError("Missing textual JSON")
+            # Inspect the URLs actually sent, even if the upload cache has since rotated.
+            urls = {
+                part["image_url"]["url"]
+                for message in body.get("messages", [])
+                if isinstance(message.get("content"), list)
+                for part in message["content"]
+                if part.get("type") == "image_url"
+            }
+            decoded = canonical(strict_json(raw)) if urls and "\\" in raw else raw
+            if any(url in raw or url in decoded for url in urls):
+                raise ProviderFailure("LLM echoed an upload URL")
             return raw
-        except (ValueError, KeyError, IndexError, TypeError):
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise ProviderFailure("Invalid LLM response envelope") from None
 
     async def submit(self, body: dict) -> str:
+        body = await self.prepare_request(body)
         if self.settings.request_exceeds_limit(len(canonical(body).encode())):
             raise ProviderFailure("Image request exceeds configured byte limit")
         try:
-            response = await self.client.post(
-                self.settings.base_url + "/v1/images/generations?async=true",
+            async with self.client.stream(
+                "POST",
+                self.settings.base_url + "/v1/image/generations",
                 json=body,
-                headers={"Authorization": "Bearer " + self.keys[KEYS[1]]},
-            )
+                headers={"Authorization": "Bearer " + self.keys[KEYS[0]]},
+            ) as response:
+                ids = response.headers.get_list("X-Task-Id")
+                try:
+                    await response.aread()
+                    data = strict_json(response.text)
+                except (httpx.ReadTimeout, ValueError):
+                    # A partial body is not a receipt. Keep any intact header IDs.
+                    data = {}
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             raise SafeToRetry("Connection not established") from None
         except httpx.HTTPError:
             raise SubmissionUnknown("Image submission transport outcome unknown") from None
-        # No documented idempotency or reliable rejection semantics: do not replay HTTP errors.
-        if response.status_code != 200:
+        if isinstance(data, dict):
+            ids.extend(data[k] for k in ("task_id", "id") if data.get(k) is not None)
+        if not ids or any(
+            not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", v) or v != ids[0]
+            for v in ids
+        ):
             raise SubmissionUnknown(
-                f"Image submission HTTP {response.status_code}; reconcile first"
+                f"Image HTTP {response.status_code}: missing/conflicting receipt; reconcile first"
             )
-        try:
-            data = strict_json(response.text)
-            task_id = data.get("task_id")
-            if task_id is None and data.get("code") == "success":
-                task_id = data.get("data")
-            if not isinstance(task_id, str) or not task_id:
-                raise ValueError()
-            return task_id
-        except (ValueError, AttributeError):
-            raise SubmissionUnknown("Accepted response lacks a usable task_id") from None
+        return ids[0]
 
     async def query(self, task_id: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", task_id):
+            raise ProviderFailure("Invalid task id")
         response = await self.client.get(
-            self.settings.base_url + "/v1/images/tasks/" + task_id,
-            headers={"Authorization": "Bearer " + self.keys[KEYS[1]]},
+            self.settings.base_url + "/v1/image/generations/" + task_id,
+            headers={"Authorization": "Bearer " + self.keys[KEYS[0]]},
         )
         if response.status_code != 200:
             raise ProviderFailure(f"Task query HTTP {response.status_code}")
         try:
-            result = response.json()
-            if result["code"] != "success" or result["data"]["task_id"] != task_id:
+            envelope = response.json()
+            data = envelope["data"]
+            if any(
+                k in item and item[k] != task_id
+                for item in (envelope, data)
+                for k in ("task_id", "id")
+            ):
                 raise ValueError()
-            return result["data"]
-        except (ValueError, KeyError, TypeError):
+            status = data["status"]
+            status = {"completed": "SUCCESS", "failed": "FAILURE"}.get(status, status)
+            if status not in {"NOT_START", "SUBMITTED", "IN_PROGRESS", "SUCCESS", "FAILURE"}:
+                raise ValueError()
+            result: dict = {"task_id": task_id, "status": status}
+            if status == "SUCCESS":
+                nested = data.get("data")
+                content = nested.get("content") if isinstance(nested, dict) else None
+                url = data.get("result_url") or (
+                    content.get("image_url") if isinstance(content, dict) else None
+                )
+                if isinstance(url, str) and url.startswith("https://"):
+                    result["data"] = {"data": [{"url": url}]}
+            if status == "FAILURE":
+                reason = data.get("fail_reason")
+                result["fail_reason"] = (
+                    redact_error(reason, {}, self.keys)
+                    if isinstance(reason, str)
+                    else "Provider reported failure"
+                )
+            return result
+        except (ValueError, KeyError, TypeError, AttributeError):
             raise ProviderFailure("Invalid task query response") from None
 
     async def download(self, item: dict, destination: Path):

@@ -1,4 +1,22 @@
-# 当前分析契约
+# Seedance 图文分析与复核
+
+当前源码以 `https://api.seedance.nz` 为根，上传、聊天、绘图和任务查询均以 `ZHENZHEN_IMAGE_API_KEY` 作 Bearer 凭据。安装根 `.env`、进程、Windows 用户依次读取，仅缺项才向下查找。不得把凭据带给下载链接。
+
+供应商文档声明 `POST /v1/files/upload` 每次一个 multipart `file`，单文件最多 50 MB，令牌每分钟 30 次、每日 10000 次。按返回的 `expires_in` 复用完整签名 URL，过期后按需刷新。429 时停止该请求，等待额度恢复。链接只在当前执行内使用。
+
+`POST /v1/chat/completions` 采用非流式 `messages`。主分析及 vision 复核使用 `zhenzhen/gm-4-hydrogen`，备用分析使用 `zhenzhen/gm-helium`。默认 manual 跳过复核。参考图、成图、产品图按复核提示中的顺序传入，校验返回的图像标识、检查项和产物摘要。
+
+本地契约的消息示例仅含文字。此前双图试验已验证 text 和多个 `image_url.url` 项、`response_format.type=json_schema`、`strict=true` 以及 `choices[0].message.content`。Hydrogen 和 Helium 均返回 HTTP 200、stop，简单 JSON 内容与顺序正确。Neon 只保留试验记录，不参与本次路由。该试验没有覆盖长图、复杂复核或整条付费链路。仍须本地校验结构、数量、顺序和截断。
+
+分析和复核共用上传链接检查。模型输出若回显本次传图链接，包括以 JSON 转义斜杠或 Unicode 表达的链接，服务会在写入诊断文件和任务记录前拒绝。请勿在提示词或故障报告中粘贴签名链接。
+
+当供应商在 HTTP 错误消息中嵌入带签名的请求内容时，本地诊断会省略相应消息，保留 HTTP 状态、诊断编号和可用的错误码。排查时提供这些信息即可。
+
+---
+
+> 以下是历史 T8 资料，仅供旧任务核对。新连接请使用上方 Seedance 契约。
+
+# T8 分析契约
 
 2026-12-14 只读核对 [T8 公开模型目录](https://ai.t8star.org/api/pricing)。 `gemini-4-hydrogen`（主分析及自动复核）和 `gemini-4-neon`（备用分析）均标注识图和 OpenAI 端点 POST /v1/chat/completions。旧 Flash 仍在目录，无法确认已下线。沿用 messages 图文 Data URL、非流式、response_format.json_schema.strict 与 choices[0].message.content。目录未保证严格 JSON、具体额度或当前账号可用性，未发起收费验证。
 

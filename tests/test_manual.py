@@ -168,7 +168,11 @@ def test_six_tasks(monkeypatch):
     for bad in ("UPGRADE_OK", "INSTALL_OK", "get_run", "artifacts/", "ROLLBACK_OK", "收费", "匿名"):
         with pytest.raises(ValueError):
             c.validate(text.replace(bad, "missing"), "dev")
-    for extra in ("\nZHENZHEN_GEMINILLM_API_KEY=" + "dummy", "\n```json\n{}\n```"):
+    for extra in (
+        "\nZHENZHEN_IMAGE_API_KEY=" + "dummy",
+        "\nZHENZHEN_GEMINILLM_API_KEY=" + "dummy",
+        "\n```json\n{}\n```",
+    ):
         with pytest.raises(ValueError):
             c.validate(text + extra, "dev")
 

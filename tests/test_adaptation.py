@@ -64,7 +64,7 @@ async def test_complete_overrides_skip_analysis_and_require_review(setup_v2):
     assert provider.analysis == []
     assert len(provider.submissions) == 3
     for body in provider.submissions:
-        assert len(body["image"]) == 2  # A scene delta must never remove the original reference.
+        assert len(body["images"]) == 2  # A scene delta must never remove the original reference.
         assert "product_brief" not in json.loads(body["prompt"])
     await workflow.execute(manifest)
     assert len(provider.submissions) == 3
@@ -148,10 +148,10 @@ async def test_scene_delta_retains_original_reference_pixels(setup_v2):
     from PIL import Image
 
     image = Image.open(
-        io.BytesIO(base64.b64decode(provider.submissions[0]["image"][0].split(",")[1]))
+        io.BytesIO(base64.b64decode(provider.submissions[0]["images"][0].split(",")[1]))
     )
     assert image.getpixel((512, 512)) == (0, 0, 255)
-    assert len(provider.submissions[0]["image"]) == 2
+    assert len(provider.submissions[0]["images"]) == 2
 
 
 async def test_stable_selection_reuses_receipt_after_filtering(setup_v2):
@@ -247,7 +247,7 @@ async def test_vision_review_and_cached_resume(setup_v2, verdict, expected):
 
     async def analyze(body):
         provider.analysis.append(body)
-        assert body["model"] == "gemini-4-hydrogen"
+        assert body["model"] == "zhenzhen/gm-4-hydrogen"
         request = json.loads(body["messages"][1]["content"][0]["text"])
         return canonical(
             {
@@ -298,11 +298,11 @@ async def test_identical_reference_bytes_use_distinct_prepared_files(setup_v2, m
     targets = set()
     guard = threading.Lock()
 
-    def preprocess(source, target):
+    def preprocess(source, target, family):
         with guard:
             assert target not in targets, "Concurrent jobs must not replace one prepared file"
             targets.add(target)
-        return original(source, target)
+        return original(source, target, family)
 
     monkeypatch.setattr(workflow_module, "preprocess", preprocess)
     manifest = freeze(workflow.root, RunOptions())
@@ -751,7 +751,7 @@ async def test_product_brand_changes_reach_generation_and_reference_review(setup
     assert result["generation_complete"]
     assert len(provider.submissions) == 1
     body = provider.submissions[0]
-    assert len(body["image"]) == 2
+    assert len(body["images"]) == 2
     plan = json.loads(body["prompt"])["replication"]
     assert plan["brand_style"]["art_style"] == "水彩插画"
     assert plan["product_attributes"][0]["value"] == "20×20 cm"
@@ -943,7 +943,8 @@ def test_brand_text_color_resolves_reference_css_and_is_validated(css):
 
 
 @pytest.mark.parametrize("completed", [True, False])
-async def test_legacy_review_does_not_repeat(setup_v2, monkeypatch, completed):
+@pytest.mark.parametrize("previous", ["gemini-3.8-flash", "gemini-4-hydrogen"])
+async def test_legacy_review_does_not_repeat(setup_v2, monkeypatch, completed, previous):
     from image_replicator.models import GraphState
 
     service, workflow, provider = setup_v2
@@ -955,9 +956,10 @@ async def test_legacy_review_does_not_repeat(setup_v2, monkeypatch, completed):
     if completed:
         old.update(status="reviewed", report=make_report(service, manifest).model_dump())
     monkeypatch.setattr(
-        "image_replicator.workflow_v2.review_body", lambda *args: {"model": "gemini-4-hydrogen"}
+        "image_replicator.workflow_v2.review_body",
+        lambda *args: {"model": "zhenzhen/gm-4-hydrogen"},
     )
-    service.journal.put("review", digest({"model": "gemini-3.8-flash"}), old)
+    service.journal.put("review", digest({"model": previous}), old)
     job = manifest["jobs"][0]
     plan = service.design(thread, job["image_id"])["plan"]
     await workflow.review(GraphState(thread, manifest, [{**job, "run_index": 0}], designs=[plan]))
@@ -1131,3 +1133,125 @@ async def test_corruption_at_intent_write(setup_v2, monkeypatch, damage):
         {} if damage == "link" else {"key": key}
     )
     assert row == ({"attempts": 0, "status": "new"} if damage == "link" else damaged)
+
+
+LOW_NB = "zhenzhen-image-nb-3-lowprice"
+
+
+def selected_run(service, root, model, delta):
+    write_deltas(root, [delta] * 3)
+    iid = inspect_images(root)[0]["image_id"]
+    manifest = freeze(root, RunOptions(image_model=model, selected_image_ids=[iid]))
+    service.journal.put("manifest", manifest["thread_id"], manifest)
+    return manifest
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "zhenzhen-image-nb-3",
+        LOW_NB,
+        "zhenzhen-image-g-v2.6-flare",
+        "zhenzhen-image-g-v2.6-sunburst",
+        "zhenzhen-image-g-v2.6-lowprice",
+    ],
+)
+@pytest.mark.parametrize("case", ["minimal", "analysis", "brand"])
+async def test_actual_generation_prompt(setup_v2, model, case):
+    from PIL import Image
+
+    service, workflow, provider = setup_v2
+    root = workflow.root
+    Image.new("RGB", (790, 857)).save(root / "references/images_1/1.png")
+    delta = {} if case == "analysis" else {"texts": [], "scene": "x"}
+    if case == "brand":
+        delta["texts"] = [
+            {
+                "content": "陶瓷杯",
+                "css": "color:green",
+                "box": {"x": 1, "y": 2, "width": 80, "height": 20},
+            }
+        ]
+        delta["design"] = {"brand_style": {"text_color": "#DD3300", "palette": ["orange"]}}
+        (root / "brief/design.json").write_text(
+            canonical({"facts": [{"value": "300mL", "source": "user"}]}), encoding="utf-8"
+        )
+    m = selected_run(service, root, model, delta)
+    tid = m["thread_id"]
+    pre = service.preflight(tid)["jobs"][0]
+    result = await workflow.execute(m)
+    assert pre["status"] == ("analysis_required" if case == "analysis" else "ready")
+    assert result["generation_complete"] and len(provider.submissions) == 1
+    assert len(provider.analysis) == (2 if case == "analysis" else 0)
+    body = provider.submissions[0]
+    assert body["model"] == model and len(body["images"]) == 2
+    prompt = body["prompt"]
+    if model == LOW_NB:
+        assert len(prompt) <= 5000
+        assert "checks" not in json.loads(prompt)["replication"]
+        assert service.journal.get("design", tid + ":0")["plan"]["checks"]
+    assert all(word in prompt.lower() for word in ("composition", "hands", "stains", "contact"))
+    if case == "brand":
+        assert all(
+            word in prompt for word in ("陶瓷杯", "300mL", "#DD3300", "orange", "inherit_reference")
+        )
+    with Image.open(root / result["artifacts"][0]) as img:
+        assert img.size == (790, 857)
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_lowprice_analysis_cost_boundary(setup_v2, known):
+    service, workflow, provider = setup_v2
+    delta = {"scene": "x" * 5001} if known else {"texts": []}
+    m = selected_run(service, workflow.root, LOW_NB, delta)
+    tid = m["thread_id"]
+    original = provider.analyze
+
+    async def long_scene(body):
+        reply = json.loads(await original(body))
+        if "scene" in reply["images"][0]:
+            reply["images"][0]["scene"] = "x" * 5001
+        return canonical(reply)
+
+    provider.analyze = long_scene
+    prepared = []
+
+    async def prepare(body):
+        prepared.append(body["model"])
+        return body
+
+    provider.prepare_request = prepare
+    pre = service.preflight(tid)["jobs"][0]
+    assert not (await workflow.execute(m))["generation_complete"]
+    assert not provider.submissions and LOW_NB not in prepared
+    assert service.journal.get("job_result", tid + ":0")["error_code"] == "model_input_limit"
+    if known:
+        assert not prepared and not provider.analysis and pre["error_code"] == "model_input_limit"
+    else:
+        assert len(provider.analysis) == 1 and pre["status"] == "analysis_required"
+
+
+async def test_lowprice_exact_prompt_limit_and_receipt(setup_v2, monkeypatch):
+    service, workflow, provider = setup_v2
+    root = workflow.root
+    delta = {"texts": [], "scene": "x"}
+    m = selected_run(service, root, LOW_NB, delta)
+    assert (await workflow.execute(m))["generation_complete"]
+    room = 5000 - len(provider.submissions[0]["prompt"])
+    assert room > 0
+    for extra in (1, 0):
+        m = selected_run(service, root, LOW_NB, {**delta, "instruction": "橙" * (room + extra)})
+        pre = service.preflight(m["thread_id"])["jobs"][0]
+        provider.download_fail = True
+        await workflow.execute(m)
+        if extra:
+            assert pre["error_code"] == "model_input_limit" and len(provider.submissions) == 1
+    assert pre["status"] == "ready" and len(provider.submissions[-1]["prompt"]) == 5000
+    provider.download_fail = False
+    monkeypatch.setattr(
+        "image_replicator.workflow_v2.generation_prompt", lambda *a: pytest.fail("recomposed")
+    )
+    assert (await ImageWorkflow(service.settings, service.journal, provider).execute(m))[
+        "generation_complete"
+    ]
+    assert len(provider.submissions) == 2

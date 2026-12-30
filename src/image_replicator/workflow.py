@@ -22,9 +22,9 @@ from .analysis import (
     schema_locations,
 )
 from .config import Settings
-from .images import postprocess, preprocess, route_image_model
+from .images import image_parameters, postprocess, preprocess
 from .inputs import safe_path
-from .models import GraphState, TextBatch, VisualBatch
+from .models import GraphState, TextBatch, VisualBatch, old_provider
 from .provider import (
     BACKUP_MODEL,
     PRIMARY_MODEL,
@@ -35,8 +35,8 @@ from .provider import (
     SubmissionUnknown,
     analysis_body,
     analysis_model,
+    check_image_limits,
     data_url,
-    image_request_model,
 )
 from .receipts import bind_operation, guard_source, legacy_conflicts, linked_image, save_intent
 from .recovery import checked_target
@@ -64,7 +64,9 @@ class Workflow:
         prepared = []
         for job in state.manifest["jobs"]:
             target = self.local(f".replicator/prepared/{job['sha256']}.png")
-            transform = await asyncio.to_thread(preprocess, Path(job["path"]), target)
+            transform = await asyncio.to_thread(
+                preprocess, Path(job["path"]), target, job.get("canvas_model", "")
+            )
             prepared.append({**job, "transform": transform, "prepared_path": str(target)})
         return {"prepared": prepared}
 
@@ -136,6 +138,7 @@ class Workflow:
                 body = analysis_body(model, kind, batch, schema, self.settings.max_output_tokens)
                 if self.settings.request_exceeds_limit(len(canonical(body).encode())):
                     raise ProviderFailure("Analysis request exceeds configured byte limit")
+                body = await self.provider.prepare_request(body)
                 record.pop("confirmed_retry", None)
                 record.update(
                     attempts=attempt + 1,
@@ -336,28 +339,25 @@ class Workflow:
             if not self.allow_new_submissions:
                 raise ProviderFailure("Historical redesign run is recovery-only; no new image POST")
             family = state.manifest["options"]["image_model"]
-            if family.startswith("gpt-image-2.5-"):
-                raise ProviderFailure(
-                    "Frozen 2.5 task: prepare only unsubmitted images "
-                    "with a 2.6 family and obtain execution authorization"
-                )
-            routed = route_image_model(family, job["transform"]["canvas"])
-            if record.get("model", routed) != routed:
+            if old_provider(family):
+                raise ProviderFailure("T8: migrate unsubmitted jobs to Seedance first")
+            params = image_parameters(family, job["transform"]["canvas"])
+            if record.get("model", family) != family:
                 raise ProviderFailure("Stored model differs from frozen canvas")
-            record["model"] = routed
-            record["request_model"] = image_request_model(routed)
-            body = {
-                "model": record["request_model"],
-                "prompt": state.prompts[index],
-                "size": "x".join(map(str, job["transform"]["canvas"])),
-                "image": [
-                    data_url(path)
-                    for path in job.get(
-                        "generation_paths",
-                        [job["prepared_path"], *[p["path"] for p in state.manifest["products"]]],
-                    )
-                ],
-            }
+            record.update(
+                model=family,
+                request_model=family,
+                resolution=params.get("resolution") or params["metadata"]["resolution"],
+            )
+            paths = job.get(
+                "generation_paths",
+                [job["prepared_path"], *[p["path"] for p in state.manifest["products"]]],
+            )
+            prompt = state.prompts[index]
+            check_image_limits(family, job, state.manifest["products"], prompt)
+            body = await self.provider.prepare_request(
+                {**params, "prompt": prompt, "images": [data_url(path) for path in paths]}
+            )
             # Check body before marking the irreversible boundary.
             if self.settings.request_exceeds_limit(len(canonical(body).encode())):
                 raise ValueError("Image request exceeds configured byte limit")
@@ -390,7 +390,12 @@ class Workflow:
 
     async def collect_image(self, state, index, key, record, raw_path):
         """Poll/download an existing receipt without rebuilding the prompt."""
-        if record["status"] == "pending":
+        if old_provider(state.manifest["options"]["image_model"]) or old_provider(
+            record.get("model", "")
+        ):
+            raise ProviderFailure("Cannot poll a T8 task through Seedance")
+        items = record.get("result", {}).get("data", {}).get("data")
+        if record["status"] == "pending" or not items:
             deadline = (
                 time.monotonic() + self.settings.poll_timeout
                 if self.settings.poll_timeout is not None
@@ -415,16 +420,20 @@ class Workflow:
                     raise ProviderFailure("Query task identity mismatch")
                 status = result.get("status")
                 if status == "SUCCESS":
-                    record.update(status="success", result=result)
+                    items = result.get("data", {}).get("data")
+                    # Keep only the receipt. A later resume fetches a fresh signed URL.
+                    record.update(status="pending", provider_success=True)
                     self.journal.put("image", key, record)
                     break
                 if status == "FAILURE":
+                    if record.get("provider_success") or record["status"] == "success":
+                        raise ProviderFailure(
+                            "Conflicting task status after success; retain task_id"
+                        )
                     history = record.setdefault("history", [])
                     history.append({"task_id": record["task_id"], "result": result})
                     record.update(status="failed", result=result)
-                    if record["attempts"] < 3 and not state.manifest["options"][
-                        "image_model"
-                    ].startswith("gpt-image-2.5-"):
+                    if record["attempts"] < 3:
                         # A terminal FAILURE is a known outcome; a new paid attempt is
                         # permitted by the run's max-attempts policy, unlike a timeout.
                         record["status"] = "new"
@@ -434,14 +443,13 @@ class Workflow:
                     if record["status"] == "new":
                         return await self.generate_one(state, index)
                     raise ProviderFailure("Provider image task failed")
-                if status not in {"NOT_START", "IN_PROGRESS"}:
+                if status not in {"NOT_START", "SUBMITTED", "IN_PROGRESS"}:
                     raise ProviderFailure("Unknown provider task status; task_id retained")
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ProviderFailure("Polling deadline reached; resume reuses task_id")
                 await asyncio.sleep(self.settings.poll_seconds)
-        items = record["result"].get("data", {}).get("data")
         if not isinstance(items, list) or len(items) != 1:
-            raise ProviderFailure("Expected exactly one generated image; provider result retained")
+            raise ProviderFailure("Missing single result URL; resume with original task_id")
         for attempt in range(3):
             self.check_operation(state, index, key, record["task_id"])
             try:
@@ -450,11 +458,13 @@ class Workflow:
             except Exception:
                 if attempt == 2:
                     raise ProviderFailure(
-                        "Download failed; provider task/result retained"
+                        "Download failed; task_id retained, resume to refresh the URL"
                     ) from None
                 await asyncio.sleep(attempt + 1)
         self.check_operation(state, index, key, record["task_id"])
-        record["status"] = "downloaded"
+        record.update(
+            status="downloaded", result={"status": "SUCCESS", "task_id": record["task_id"]}
+        )
         self.journal.put("image", key, record)
         return {"key": key, "task_id": record["task_id"], "raw": str(raw_path)}
 
@@ -510,7 +520,7 @@ class Workflow:
         return graph.compile(checkpointer=saver)
 
     async def resume_legacy_image(self, manifest, index, job, key):
-        """Only collect existing 2.5 operations, even if graph checkpoints are missing."""
+        """Only use existing local T8 results, even if graph checkpoints are missing."""
         link, receipt = linked_image(self.journal, key)
         if link is not None and not receipt:
             raise ProviderFailure("Missing linked receipt")
@@ -518,7 +528,11 @@ class Workflow:
             return {
                 "generation_status": "blocked",
                 "review_status": "not_ready",
-                "recovery_action": "prepare_unsubmitted_images_with_2_6_and_authorize",
+                "recovery_action": (
+                    "prepare_unsubmitted_images_with_seedance_and_authorize"
+                    if manifest["version"] == 2 and not (receipt or {}).get("attempts")
+                    else "inspect_original_t8_receipt"
+                ),
             }
         if receipt["status"] in {"failed", "exhausted"}:
             raise ProviderFailure("Legacy operation failed; automatic resubmission disabled")
@@ -558,7 +572,11 @@ class Workflow:
         if receipt["status"] == "downloaded" and raw.exists():
             generated = {"key": operation, "raw": str(raw), "task_id": task}
         else:
-            generated = await self.collect_image(state, 0, operation, receipt, raw)
+            return {
+                "generation_status": "blocked",
+                "review_status": "not_ready",
+                "recovery_action": "inspect_original_t8_receipt",
+            }
         state.generated = [generated]
         finished = await self.finish(state)
         if manifest["version"] == 1:
@@ -698,7 +716,7 @@ class Workflow:
                 graph = self.compile(saver)
                 config = {"configurable": {"thread_id": thread_id}}
                 snapshot = await graph.aget_state(config)
-                if manifest["options"]["image_model"].startswith("gpt-image-2.5-"):
+                if old_provider(manifest["options"]["image_model"]):
                     self.legacy_snapshot = snapshot.values
                     return await self.resume_legacy_run(manifest)
                 if snapshot.values and not snapshot.next:

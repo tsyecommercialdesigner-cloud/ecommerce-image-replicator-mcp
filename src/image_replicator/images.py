@@ -3,9 +3,11 @@
 import io
 import math
 from pathlib import Path
+from typing import get_args
 
 from PIL import Image, ImageOps
 
+from .models import ImageModel
 from .storage import atomic_write, canonical
 
 MIN_PIXELS = 655_360
@@ -29,20 +31,42 @@ class CanvasMismatch(ValueError):
         super().__init__("Provider output canvas aspect differs excessively; raw image retained")
 
 
-def route_image_model(family: str, canvas: list[int]) -> str:
-    """Select the provider variant from the actual padded request canvas."""
-    if family not in {"gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}:
+def ratios(family: str, length: int) -> tuple[tuple[int, int], ...]:
+    common = ((1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9))
+    if family.startswith("zhenzhen-image-nb-"):
+        return common + ((1, 4), (4, 1), (1, 8), (8, 1))
+    if family == "zhenzhen-image-g-v2.6-lowprice":
+        return common + (((9, 21), (1, 2), (2, 1)) if length <= 1024 else ())
+    return ()
+
+
+def image_parameters(family: str, canvas: list[int]) -> dict:
+    if family not in get_args(ImageModel):
         raise ValueError("Unknown image model family")
     if len(canvas) != 2 or any(type(edge) is not int or edge <= 0 for edge in canvas):
         raise ValueError("Invalid canvas dimensions")
-    length = max(canvas)
-    if length > MAX_EDGE:
-        raise ValueError("Canvas exceeds the 4k model's 4096px long-edge limit")
     w, h = canvas
+    length = max(canvas)
+    tier = "1k" if length <= 1024 else "2k" if length <= 2048 else "4k"
+    choices = ratios(family, length)
+    if choices:
+        ratio = next((f"{a}:{b}" for a, b in choices if a * h == b * w), None)
+        if not ratio or length > MAX_EDGE:
+            raise ValueError("Unsupported aspect ratio or resolution")
+        if family.startswith("zhenzhen-image-nb-"):
+            return dict(model=family, aspect_ratio=ratio, resolution=tier.upper())
+        return dict(
+            model=family, size=ratio, metadata={"resolution": tier}, n=1, output_format="png"
+        )
+    if length > 3840:
+        raise ValueError("Canvas exceeds 3840px long-edge limit")
     if w % 16 or h % 16 or length > 3 * min(canvas) or not MIN_PIXELS <= w * h <= MAX_PIXELS:
         raise ValueError("Invalid submission canvas alignment, ratio or pixel count")
-    suffix = "" if length <= 1024 else "-2k" if length <= 2048 else "-4k"
-    return family + suffix
+    return dict(model=family, size=f"{w}x{h}", resolution=tier, n=1, output_format="png")
+
+
+def route_image_model(family: str, canvas: list[int]) -> str:
+    return image_parameters(family, canvas)["model"]
 
 
 def load_image(path: Path, max_pixels: int | None = None) -> Image.Image:
@@ -55,20 +79,31 @@ def load_image(path: Path, max_pixels: int | None = None) -> Image.Image:
         return ImageOps.exif_transpose(image).copy()
 
 
-def geometry(width: int, height: int) -> dict:
+def geometry(width: int, height: int, family: str = "") -> dict:
     if min(width, height) <= 0:
         raise ValueError("Invalid image dimensions")
-    # Enumerate legal canvases; prefer full reference resolution and minimal padding.
-    candidates = []
-    for w in range(16, MAX_EDGE + 1, 16):
-        low = max(16, math.ceil(w / 3 / 16) * 16, math.ceil(MIN_PIXELS / w / 16) * 16)
-        high = min(MAX_EDGE, 3 * w, (MAX_PIXELS // w // 16) * 16)
-        for h in range(low, high + 1, 16):
-            scale = min(w / width, h / height)
-            # Penalize scaling in either direction before minimizing padding.
-            score = abs(math.log(scale)) * 10 + (w * h / (width * height * scale**2) - 1)
-            candidates.append((score, w * h, w, h, scale))
-    _, _, w, h, scale = min(candidates)
+    length = max(width, height)
+    choices = ratios(family, length)
+    if choices:
+        a, b = min(choices, key=lambda pair: abs(math.log(width * pair[1] / (height * pair[0]))))
+        # Keep the source tier when padding near a boundary.
+        limit = 1024 if length <= 1024 else 2048 if length <= 2048 else MAX_EDGE
+        unit = min(limit // max(a, b), math.ceil(max(width / a, height / b)))
+        w, h = a * unit, b * unit
+        scale = min(w / width, h / height)
+    else:
+        edge = 3840 if family.startswith("zhenzhen-") else MAX_EDGE
+        # Enumerate legal canvases; prefer full reference resolution and minimal padding.
+        candidates = []
+        for w in range(16, edge + 1, 16):
+            low = max(16, math.ceil(w / 3 / 16) * 16, math.ceil(MIN_PIXELS / w / 16) * 16)
+            high = min(edge, 3 * w, (MAX_PIXELS // w // 16) * 16)
+            for h in range(low, high + 1, 16):
+                scale = min(w / width, h / height)
+                # Penalize scaling in either direction before minimizing padding.
+                score = abs(math.log(scale)) * 10 + (w * h / (width * height * scale**2) - 1)
+                candidates.append((score, w * h, w, h, scale))
+        _, _, w, h, scale = min(candidates)
     sw, sh = min(w, max(1, round(width * scale))), min(h, max(1, round(height * scale)))
     left, top = (w - sw) // 2, (h - sh) // 2
     return {
@@ -79,9 +114,9 @@ def geometry(width: int, height: int) -> dict:
     }
 
 
-def prepared_png(source: Path) -> tuple[dict, bytes]:
+def prepared_png(source: Path, family: str = "") -> tuple[dict, bytes]:
     image = load_image(source).convert("RGB")
-    transform = geometry(*image.size)
+    transform = geometry(*image.size, family)
     resized = image.resize(tuple(transform["resized"]), Image.Resampling.LANCZOS)
     canvas = Image.new("RGB", tuple(transform["canvas"]), (255, 255, 255))
     canvas.paste(resized, tuple(transform["crop"][:2]))
@@ -90,8 +125,8 @@ def prepared_png(source: Path) -> tuple[dict, bytes]:
     return transform, buffer.getvalue()
 
 
-def preprocess(source: Path, destination: Path) -> dict:
-    transform, data = prepared_png(source)
+def preprocess(source: Path, destination: Path, family: str = "") -> dict:
+    transform, data = prepared_png(source, family)
     atomic_write(destination, data)
     return transform
 
