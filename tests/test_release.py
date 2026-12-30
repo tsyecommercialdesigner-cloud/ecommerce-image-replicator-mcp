@@ -1539,7 +1539,17 @@ def test_windows_cli_dispatch(tmp_path, monkeypatch):
             assert exc.value.code == 2
         else:
             cli()
-    assert seen == ["v0.1.12", "v0.1.7", "v0.1.8", "v0.1.9", "v0.1.10", "v0.1.11", "package"]
+    assert seen == [
+        "v0.1.13",
+        "v0.1.12",
+        "v0.1.7",
+        "v0.1.8",
+        "v0.1.9",
+        "v0.1.10",
+        "v0.1.11",
+        "package",
+    ]
+    assert scope["TARGETS"]["v0.1.13"] == "2596b76605d7dc190064d36a86ef45c2e7e96127"
 
 
 def test_windows_freeze_and_migration():
