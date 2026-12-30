@@ -31,6 +31,14 @@ Windows 的 main 常规集成检查包含 `test_git_rollback_preserves_existing_
 
 ## 合并关系核对
 
+本地规则文件要求普通合并、零外部审批和严格的 GitHub Actions `quality`（应用 15368）。本次适配前实查 dev、main 均为经典分支保护，已要求 PR 与此检查并约束管理员，严格更新检查未启用。远端 Rulesets 迁移单独授权，先核对真实失败和成功候选，逐分支确认新规则生效，避免保护空窗。配置文件不能证明线上状态。
+
+本地开发默认使用 uv 0.14.0。CI、构建及 Windows 运行材料沿用验证过的 uv 0.12.23。历史证据按发行时的构建输入读取，禁止直接批量替换版本号。
+
+第三层普通 PR 的 plan 作业在项目脚本之前从事件和实际检出生成 `pr-candidate-v1-<run_id>-<attempt>`，其中 `candidate.json` 的 `head` 是 dev 源提交，`candidate` 是临时合并提交。项目计划 `candidate-<attempt>` 的 `sources[0]` 和 `head` 分别与其对应。核验运行、原件 ID 与 ZIP 摘要、PR、父提交和三者的文件树。允许实际普通合并产生不同提交 ID。作业、步骤和时间另行核实，运行标题和关联列表只作提示。队列按有序父链独立核对，新候选另验最后一个 dev 源提交的文件树。
+
+新候选缺少唯一可验证的原件时停止，过期后需通过新 PR 重新取得合入前证据。受控发布将原件内容、附件编号和摘要随项目计划冻结在格式 3 的候选记录内。恢复或回放时核对已冻结的原尝试，不要求临时原件仍在线。v0.1.13 及以前仍按当时的格式 0–3 读取。
+
 只授权发 PR 时停在报告当前检查结果。日常获准合并后默认停在 dev 只读复核，可积累多项功能。获准批量推进时按完整差异评审 dev → main。连续授权逐层核验，范围扩大时停止。普通合并仅允许 merge，零外部批准且不可绕过。规则导入、发布验收和发布写入均须有各自授权。
 
 普通 PR 的原运行 `head_branch` 须与该 PR 的 `head.ref` 一致，即使提交相同也不能借用其他分支的结果。进入 main 还须确认来自本仓库 dev。合并队列按队列引用和有序父链核对。候选摘要包含 `scope`。核对每个适用平台的 `Run selected PR tests`，常规 main 候选还须通过双平台干净安装。纯文档候选可以跳过该安装，仍须完成本层测试。
@@ -47,7 +55,7 @@ Windows 的 main 常规集成检查包含 `test_git_rollback_preserves_existing_
 
 ## 第四层与恢复
 
-维护者在 main 手动调度 `release.yml`。各动作均填写 `tag`、`target_sha`、`candidate_run_id`、`candidate_attempt`，分别取自目标版本、main 实际合并完整提交、合入前通过的第三层运行及其原尝试。目标仍须属于 main 历史，版本须与目标的项目及锁文件相符。不要将调度提交当成发布目标。
+维护者在 main 手动调度 `release.yml`。各动作均填写 `tag`、`target_sha`、`quality_run_id`、`candidate_attempt`，分别取自目标版本、main 实际合并完整提交、合入前通过的第三层运行及其原尝试。目标仍须属于 main 历史，版本须与目标的项目及锁文件相符。旧参数 `candidate_run_id` 可替代 `quality_run_id`，两个运行号同时填写时必须一致。不得将调度提交当成发布目标。
 
 | action | 另填参数 | 结束位置 |
 | --- | --- | --- |

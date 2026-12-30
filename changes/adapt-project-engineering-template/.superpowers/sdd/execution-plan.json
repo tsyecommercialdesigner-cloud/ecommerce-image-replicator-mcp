@@ -1,0 +1,33 @@
+{
+  "mode": "inline",
+  "source": "approved-plan",
+  "rationale": "维护者已批准 adapt-project-engineering-template 全部五阶段本地实施及复验，禁止提交、推送、远端变更和发布。",
+  "waves": [
+    {
+      "id": "implementation",
+      "strategy": "serial",
+      "tasks": [
+        "1.1",
+        "1.2",
+        "2.1",
+        "2.2",
+        "2.3",
+        "3.1",
+        "3.2",
+        "3.3",
+        "4.1",
+        "4.2",
+        "5.1",
+        "5.2"
+      ],
+      "depends_on": []
+    }
+  ],
+  "artifacts_hash": "sha256:a8f04ebdfb89ae5a3287ade106e7caff97ef056030dd7f9c5130751643b6e2bd",
+  "contract_hash": null,
+  "workflow": "full",
+  "revision": 1,
+  "schema_version": 2,
+  "review_policy": "final",
+  "hash": "sha256:77aa9147e7996dfaf25fc829602b2219f2d7ae7494391bcfc51f98c14851bcfd"
+}

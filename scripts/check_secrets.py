@@ -116,6 +116,10 @@ def main():
                 "openspec",
                 ".github",
                 ".agents/hooks.json",
+                "GEMINI.md",
+                "windows-enterprise-runtime",
+                "changes/*/*.md",
+                "specs/*/spec.md",
             ],
             cwd=ROOT,
         )

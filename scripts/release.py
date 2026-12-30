@@ -132,8 +132,13 @@ def main():
     e = os.environ
     action = e.get("ACTION")
     vr.require(action in ("validate", "draft", "publish", "resume"))
+    current, old = e.get("QUALITY_RUN_ID", ""), e.get("CANDIDATE_RUN", "")
+    if current and old and current != old:
+        raise ValueError("quality_run_id and candidate_run_id disagree")
+    candidate = current or old
+    if not re.fullmatch("[1-9][0-9]*", candidate):
+        raise ValueError("A valid quality_run_id or candidate_run_id is required")
     for key, needed in (
-        ("CANDIDATE_RUN", True),
         ("CANDIDATE_ATTEMPT", True),
         ("DRAFT_ID", action == "resume"),
         ("VALIDATION_RUN", action in ("draft", "publish")),
@@ -141,7 +146,7 @@ def main():
     ):
         value = e.get(key, "")
         vr.require(re.fullmatch("[1-9][0-9]*", value) if needed else not value)
-    args = (e["TAG"], e["TARGET"], e["CANDIDATE_RUN"])
+    args = (e["TAG"], e["TARGET"], candidate)
     preflight(*args, int(e["CANDIDATE_ATTEMPT"]))
     if e["PHASE"] == "plan":
         return
