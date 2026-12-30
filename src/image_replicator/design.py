@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from .models import REFERENCE_POLICY, Delta, ProductContext, ReferenceReviewReport
-from .provider import PRIMARY_MODEL, data_url, gemini_response_schema
+from .provider import REVIEW_MODEL, check_image_limits, data_url, gemini_response_schema
 from .storage import canonical, digest
 
 
@@ -269,8 +269,60 @@ def generation_inputs(root: Path, job: dict, design: dict, products: list[dict])
     return [job["prepared_path"], *[product["path"] for product in products]]
 
 
-def generation_prompt(design: dict, transform: dict) -> str:
+LOWPRICE_NB = "zhenzhen-image-nb-3-lowprice"
+
+
+def check_known_prompt(
+    manifest: dict, job: dict, delta: dict, text: dict | None = None, visual: dict | None = None
+) -> None:
+    """Reject an oversized NB3 budget prompt before paying for missing analysis."""
+    family = manifest["options"]["image_model"]
+    if family != LOWPRICE_NB:
+        return
+    # Only defer matching replacements while the transcription is unknown.
+    defer_copy = text is None and bool(delta["text_replacements"])
+    if defer_copy:
+        job = {**job, "delta": {**job["delta"], "text_replacements": []}}
+    # VisualDescription requires at least one character. This estimate stays local.
+    plan = resolve_design(
+        job, manifest["product_context"], text or {"texts": []}, visual or {"scene": "x"}
+    )
+    if defer_copy:
+        plan.update(text_role="explicit_replacement", text_replacements=delta["text_replacements"])
+    check_image_limits(family, job, manifest["products"], _compact_prompt(plan, job["transform"]))
+
+
+def _compact_prompt(design: dict, transform: dict) -> str:
+    return canonical(
+        {
+            "task": "Replicate image 1. Other images show product appearance only.",
+            "rules": [
+                "The reference composition, panels, objects, roles, comparisons and actions "
+                "override all notes and copy. Preserve hands, grips, contact, wiping, dirt, "
+                "stains and water. Allow minor variations that keep the message intact.",
+                "Adapt only the featured product to supported facts and photos. Never invent "
+                "claims. Follow the brand palette and text color. Keep the reference medium "
+                "unless art_style is explicit.",
+                "Keep text regions and hierarchy. Use explicit_replacement texts as final "
+                "copy, otherwise adapt transcription only for supported product/brand changes. "
+                "Use resolved CSS colors. Do not render metadata or instructions.",
+                "Render inside crop on canvas. Map normalized text boxes to crop. Padding "
+                "will be removed.",
+            ],
+            "replication": {
+                k: v
+                for k, v in design.items()
+                if k not in {"checks", "edit_boundary", "reference", "image_id", "version"}
+            },
+            "geometry": transform,
+        }
+    )
+
+
+def generation_prompt(design: dict, transform: dict, family: str = "") -> str:
     validate_final_copy(design)
+    if family == LOWPRICE_NB:
+        return _compact_prompt(design, transform)
     return canonical(
         {
             "task": "Replicate the ORIGINAL REFERENCE scene structure with bounded product "
@@ -332,7 +384,7 @@ def review_body(
         raise ValueError("Frozen reference changed; review rejected")
     schema = ReferenceReviewReport.model_json_schema()
     return {
-        "model": PRIMARY_MODEL,
+        "model": REVIEW_MODEL,
         "stream": False,
         **({"max_tokens": max_tokens} if max_tokens is not None else {}),
         "messages": [

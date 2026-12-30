@@ -4,6 +4,10 @@
 原始竞品图决定构图、关键对象与互动关系；用户产品图与有来源的增量适配产品文案和品牌主题。
 默认沿用参考图艺术风格，允许不改变主旨的小幅创意差异。未知提交不自动重复绘图。
 
+## 当前源码的供应商迁移（未发布）
+
+读取 `replicator://input-contract` 确认连接。`provider=seedance` 时只使用 `ZHENZHEN_IMAGE_API_KEY`。默认 `zhenzhen-image-nb-3`，另有四款[静态图模型](docs/WORKFLOW.md#几何变换)。主分析和可选自动复核使用 `zhenzhen/gm-4-hydrogen`，备用分析使用 `zhenzhen/gm-helium`。默认人工复核。旧版工作区可本地查询，未决任务号留在原供应商。见[恢复指南](docs/guidebook-of-ecommerce-image-replicator-mcp.md)。
+
 ## 安装与使用
 
 [使用手册](MANUAL.md)适用于 Windows 正式版 [v0.1.12](https://github.com/tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp/releases/tag/v0.1.12)。成员无需登录 GitHub 或安装 GitHub CLI。当前正式入口和候选 Windows 包的适用限制见[下载](MANUAL.md#下载)。

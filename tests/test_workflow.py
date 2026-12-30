@@ -24,6 +24,9 @@ freeze = partial(freeze_inputs, version=1)
 
 
 class FakeProvider:
+    async def prepare_request(self, body):
+        return body
+
     def __init__(self):
         self.analysis = []
         self.submissions = []
@@ -34,7 +37,7 @@ class FakeProvider:
 
     async def analyze(self, body):
         self.analysis.append(body)
-        if self.fail_primary and body["model"] == "gemini-4-hydrogen":
+        if self.fail_primary and body["model"] == "zhenzhen/gm-4-hydrogen":
             raise ProviderFailure("Temporary LLM failure")
         ids = [
             json.loads(p["text"])["image_id"]
@@ -68,7 +71,13 @@ class FakeProvider:
 
     async def query(self, task_id):
         index = int(task_id.split("_")[1]) - 1
-        image = Image.new("RGB", tuple(map(int, self.submissions[index]["size"].split("x"))), "red")
+        image = Image.new(
+            "RGB",
+            Image.open(
+                io.BytesIO(base64.b64decode(self.submissions[index]["images"][0].split(",")[1]))
+            ).size,
+            "red",
+        )
         stream = io.BytesIO()
         image.save(stream, format="PNG")
         return {
@@ -133,7 +142,9 @@ async def test_terminal_llm_http_failure_blocks_unchanged_resume(setup):
     assert provider.submissions == []
 
 
-@pytest.mark.parametrize("family", ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"])
+@pytest.mark.parametrize(
+    "family", ["zhenzhen-image-g-v2.6-flare", "zhenzhen-image-g-v2.6-sunburst"]
+)
 async def test_routes_actual_canvas_and_retains_model_on_resume(setup, family):
     workflow, _, provider = setup
     for name, size in [("1.png", (1024, 1024)), ("2.png", (2049, 2048)), ("10.png", (4096, 2016))]:
@@ -142,14 +153,15 @@ async def test_routes_actual_canvas_and_retains_model_on_resume(setup, family):
     provider.download_fail = True
     with pytest.raises(ProviderFailure):
         await workflow.execute(manifest)
-    expected = [family, family + "-2k", family + "-4k"]
+    expected = [family] * 3
     sent = expected.copy()
     if family.endswith("flare"):
         sent[2] = family
     assert [body["model"] for body in provider.submissions] == sent
     # The 2049px source is resized to a 2048px canvas: route by the canvas, not source.
     assert provider.submissions[1]["size"] == "2048x2048"
-    assert provider.submissions[2]["size"] == "4096x2016"
+    assert provider.submissions[2]["size"].startswith("3840x")
+    assert [b["resolution"] for b in provider.submissions] == ["1k", "2k", "4k"]
     for index, model in enumerate(expected):
         link = workflow.journal.get("run_job", f"{manifest['thread_id']}:{index}")
         assert workflow.journal.get("image", link["key"])["model"] == model
@@ -215,8 +227,8 @@ async def test_llm_fallback_after_three(setup):
     provider.fail_primary = True
     await workflow.execute(manifest)
     models = [b["model"] for b in provider.analysis]
-    assert models.count("gemini-4-hydrogen") == 6
-    assert models.count("gemini-4-neon") == 2
+    assert models.count("zhenzhen/gm-4-hydrogen") == 6
+    assert models.count("zhenzhen/gm-helium") == 2
 
 
 async def test_reordered_outputs_fail_before_generation(setup):
@@ -299,7 +311,9 @@ async def test_crash_after_intent_before_receipt_blocks_resubmission(setup):
 
 
 @pytest.mark.parametrize("version", [1, 2])
-@pytest.mark.parametrize("family", ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"])
+@pytest.mark.parametrize(
+    "family", ["zhenzhen-image-g-v2.6-flare", "zhenzhen-image-g-v2.6-sunburst"]
+)
 async def test_mixed_batch_routes_and_receipts(setup, version, family):
     from image_replicator.server import Service
     from image_replicator.workflow_v2 import ImageWorkflow
@@ -315,8 +329,8 @@ async def test_mixed_batch_routes_and_receipts(setup, version, family):
         workflow = ImageWorkflow(workflow.settings, workflow.journal, provider)
     result = await workflow.execute(manifest)
     rows = Service(workflow.settings).status(manifest["thread_id"])["jobs"]
-    assert [j["model"] for j in rows] == [family, family + "-2k", family + "-4k"]
-    sent = [family, family + "-2k", family if family.endswith("flare") else family + "-4k"]
+    assert [j["model"] for j in rows] == [family] * 3
+    sent = [family] * 3
     assert [j["request_model"] for j in rows] == sent
     assert [b["model"] for b in provider.submissions] == sent
     assert [b["size"] for b in provider.submissions] == ["1024x960", "1280x768", "2064x1024"]
@@ -336,7 +350,7 @@ async def test_legacy_image_receipts(setup):
     state = GraphState(manifest["thread_id"], manifest, [job], prompts=["x"])
     job["transform"] = {"canvas": [1024, 1024]}
     key = workflow.operation_key(state, 0)
-    with pytest.raises(ProviderFailure, match="2.6"):
+    with pytest.raises(ProviderFailure, match="Seedance"):
         await workflow.generate_one(state, 0)
     workflow.journal.put("image", key, {"status": "unknown", "attempts": 1})
     with pytest.raises(SubmissionUnknown):
@@ -350,8 +364,9 @@ async def test_legacy_image_receipts(setup):
     provider.query = query
     workflow.journal.put("image", key, {"status": "pending", "attempts": 1, "task_id": "old"})
     for _ in range(2):
-        assert (await workflow.generate_one(state, 0))["task_id"] == "old"
-    assert queries == ["old"] and not provider.submissions
+        with pytest.raises(ProviderFailure, match="T8"):
+            await workflow.generate_one(state, 0)
+    assert not queries and not provider.submissions
 
 
 async def test_v1_without_checkpoint_isolated_receipts(setup):
@@ -413,8 +428,8 @@ async def test_v1_without_checkpoint_isolated_receipts(setup):
             ]
         )
         assert snapshots[0] == snapshots[-1]
-        assert result["status"] == "partial" and len(result["artifacts"]) == 3
-        assert calls == [("query", "task_0"), ("download", None), ("download", None)]
+        assert result["status"] == "partial" and len(result["artifacts"]) == 1
+        assert not calls
         assert not provider.analysis and not provider.submissions
         rows = Service(workflow.settings).status(t)["jobs"]
         assert all(j["generation_status"] == "blocked" for j in rows[3:])
@@ -447,7 +462,11 @@ async def test_v1_conflicting_owners_before_first_query(setup, reverse, same_key
         j.put(
             "image",
             op,
-            {"status": "pending", "attempts": 1, "task_id": "shared" if i < 2 else "independent"},
+            {
+                "status": "pending" if i < 2 else "downloaded",
+                "attempts": 1,
+                "task_id": "shared" if i < 2 else "independent",
+            },
         )
     before = {k: r for k, r in j.records("image") if r["task_id"] == "shared"}
     calls = []
@@ -463,16 +482,14 @@ async def test_v1_conflicting_owners_before_first_query(setup, reverse, same_key
 
     provider.query = query
     provider.download = download
+    await download({}, root / f".replicator/raw/{keys[2]}.image")
+    calls.clear()
     snapshots = []
     for _ in range(2):
         result = await Workflow(workflow.settings, j, provider).execute(m)
         assert len(result["artifacts"]) == 1 and result["status"] == "partial"
         snapshots.append((root / result["artifacts"][0]).read_bytes())
-        assert (
-            calls == ["independent", "download"]
-            and not provider.submissions
-            and not provider.analysis
-        )
+        assert not calls and not provider.submissions and not provider.analysis
         rows = Service(workflow.settings).status(t)["jobs"]
         assert all(
             r["error_code"] == "legacy_receipt_conflict" and not r["artifact"] for r in rows[:2]
@@ -604,11 +621,17 @@ async def test_v1_operation_proof(setup, case, reverse):
 
     p.query = query
     p.download = download
+    for i, op in enumerate(ops):
+        row = j.get("image", op)
+        row["status"] = "downloaded"
+        j.put("image", op, row)
+        await download({"n": i}, w.root / f".replicator/raw/{op}.image")
+    calls.clear()
     before = {k: dict(j.records(k)) for k in ["manifest", "run_job", "image"]}
     for run in runs * 2:
         result = await Workflow(w.settings, j, p).execute(run)
         if case in {"normal", "reuse", "cache", "history"}:
-            assert calls == ["task0", "download", "task1", "download"]
+            assert not calls
             assert len(result["artifacts"]) == 2
             for i, path in enumerate(result["artifacts"]):
                 with Image.open(w.root / path) as im:

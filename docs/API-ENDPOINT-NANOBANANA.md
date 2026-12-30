@@ -1,3 +1,15 @@
+# Seedance Nano Banana 3 静态图
+
+默认 `zhenzhen-image-nb-3`，可选 `zhenzhen-image-nb-3-lowprice`。按[上传约定](API-ENDPOINT-GEMINILLM.md)准备素材，沿用[异步提交与查询](API-ENDPOINT-GPTIMAGE.md)。两款均发 model、prompt、images、aspect_ratio 和顶层大写 resolution，省略 size、n、output_format。按提交画布自动分 1K、2K、4K，不追加型号后缀，不启用分层或提示词优化。
+
+含参考图最多 14 张，标准版完整提示词最多 10000 字符，低价版最多 5000 字符且每张图片最多 10 MB。超限先调整输入，禁止静默换模或截断。详见[工作流](WORKFLOW.md#几何变换)。当前仅完成契约对照和模拟验证，真实出图与画质待单独验收。
+
+低价版使用精简提示词，内部复核清单保留在本地。5000 字符包含构图规则、逐图文案、产品与品牌信息和画布说明。预检返回 `analysis_required` 时，最终长度仍取决于分析结果。
+
+---
+
+> 以下是历史 T8 资料，仅供旧任务核对。新连接请使用上方 Seedance 契约。
+
 # Models
 - gemini-3.1-flash-lite-image 支持 [Gemini Official Format, OpenAI Chat Completions]
 - nano-banana-pro 仅支持 [OpenAI Dall-e Format: Generations, OpenAI Dall-e Format: Edits]

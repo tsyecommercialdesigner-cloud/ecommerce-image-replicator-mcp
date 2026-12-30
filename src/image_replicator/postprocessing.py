@@ -55,7 +55,7 @@ def recover_postprocessing(service, manifest: dict, image_ids: list[str]) -> dic
             if hashlib.sha256(frozen.read_bytes()).hexdigest() != job["sha256"]:
                 raise LocalRecoveryRejected("frozen_reference_hash_mismatch")
             original = load_image(frozen).size
-            transform = receipt.get("transform") or geometry(*original)
+            transform = receipt.get("transform") or geometry(*original, job.get("canvas_model", ""))
             if tuple(transform["original"]) != original:
                 raise LocalRecoveryRejected("stored_geometry_conflict")
             target = safe_path(

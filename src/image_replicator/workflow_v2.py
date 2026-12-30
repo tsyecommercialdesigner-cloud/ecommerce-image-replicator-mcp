@@ -10,8 +10,10 @@ import portalocker
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 
-from .analysis import check_pending, prepare_reference
+from .analysis import check_pending, inspect_analysis, prepare_reference
 from .design import (
+    LOWPRICE_NB,
+    check_known_prompt,
     effective_delta,
     generation_inputs,
     generation_prompt,
@@ -21,9 +23,15 @@ from .design import (
     review_status,
 )
 from .inputs import safe_path
-from .models import REFERENCE_POLICY, GraphState
+from .models import REFERENCE_POLICY, GraphState, old_provider
 from .models import ReferenceReviewReport as ReviewReport
-from .provider import LEGACY_PRIMARY, ProviderFailure, SubmissionUnknown
+from .provider import (
+    LEGACY_PRIMARY,
+    T8_PRIMARY,
+    ProviderFailure,
+    SubmissionUnknown,
+    check_image_limits,
+)
 from .receipts import guard_source, linked_image
 from .recovery import checked_target
 from .storage import atomic_write, canonical, digest, strict_json
@@ -78,7 +86,11 @@ class ImageWorkflow(Workflow):
         job = state.manifest["jobs"][0]
         # Distinct identities may contain identical bytes. Avoid replacing a file
         # another image pipeline is reading (not permitted by Windows sharing modes).
-        return {"prepared": [await asyncio.to_thread(prepare_reference, self.root, job)]}
+        prepared = await asyncio.to_thread(prepare_reference, self.root, job)
+        check_image_limits(
+            state.manifest["options"]["image_model"], prepared, state.manifest["products"]
+        )
+        return {"prepared": [prepared]}
 
     async def describe(self, state: GraphState, kind: str):
         job = state.prepared[0]
@@ -91,10 +103,18 @@ class ImageWorkflow(Workflow):
 
     async def analyze_missing(self, state: GraphState):
         # Reject bad per-image copy before spending on scene analysis or drawing.
-        check_pending(self.settings, self.journal, state.prepared[0])
+        job = state.prepared[0]
+        check_pending(self.settings, self.journal, job)
+        delta = effective_delta(state.manifest["product_context"], job["delta"])
+        cached_scene = None
+        if state.manifest["options"]["image_model"] == LOWPRICE_NB and delta["scene"] is None:
+            _, cached_scene = inspect_analysis(self.settings, self.journal, job, "visual")
+        check_known_prompt(state.manifest, job, delta, visual=cached_scene)
         text = await self.describe_text(state)
-        delta = effective_delta(state.manifest["product_context"], state.prepared[0]["delta"])
-        resolve_copy(text["text_descriptions"][0]["texts"], delta["text_replacements"] or [])
+        transcription = text["text_descriptions"][0]
+        resolve_copy(transcription["texts"], delta["text_replacements"] or [])
+        if cached_scene is None and delta["scene"] is None and delta["texts"] is None:
+            check_known_prompt(state.manifest, job, delta, text=transcription)
         visual = await self.describe_visual(state)
         return {**text, **visual}
 
@@ -110,7 +130,7 @@ class ImageWorkflow(Workflow):
             **job,
             "generation_paths": generation_inputs(self.root, job, plan, state.manifest["products"]),
         }
-        prompt = generation_prompt(plan, job["transform"])
+        prompt = generation_prompt(plan, job["transform"], state.manifest["options"]["image_model"])
         # Persist an inspectable contract before the paid image boundary.
         path = self.local(f".replicator/designs/{digest(plan)}.json")
         atomic_write(path, canonical(plan).encode())
@@ -186,14 +206,16 @@ class ImageWorkflow(Workflow):
         )
         cache_key = digest(body)
         record = self.journal.get("review", cache_key)
-        if record is None:
-            record = self.journal.get("review", digest({**body, "model": LEGACY_PRIMARY}))
+        for prior in (T8_PRIMARY, LEGACY_PRIMARY):
+            if record is None:
+                record = self.journal.get("review", digest({**body, "model": prior}))
         try:
             if record is None:
                 if self.settings.request_exceeds_limit(len(canonical(body).encode())):
                     raise ValueError("Review request exceeds configured byte limit")
                 guard_source(self.root, self.journal, state.prepared[0]["source"], state.thread_id)
                 self.check_operation(state, 0)
+                body = await self.provider.prepare_request(body)
                 # One vision request per artifact/plan; incomplete reviews need manual review.
                 self.journal.put("review", cache_key, {"status": "started", "attempts": 1})
                 raw = await self.provider.analyze(body)
@@ -283,7 +305,7 @@ class ImageWorkflow(Workflow):
                                     "review_status": "not_ready",
                                 }
                             local_result = self.journal.get("job_result", key) or {}
-                            legacy = manifest["options"]["image_model"].startswith("gpt-image-2.5-")
+                            legacy = old_provider(manifest["options"]["image_model"])
                             if local_result.get("postprocess_recovered") or (
                                 legacy and local_result.get("artifact")
                             ):

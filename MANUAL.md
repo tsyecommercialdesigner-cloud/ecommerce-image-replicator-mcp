@@ -48,7 +48,9 @@ if ($LASTEXITCODE -or $Changes) { throw '请使用同一提交的干净工具副
 
 选择你使用的客户端。请维护者先备份现有配置，只合并下方对应的服务项。已有同名服务就地更新，保留其他服务、权限和设置，避免重复注册。以下为 v0.1.12 Git 安装的任务级配置，客户端须能找到 `uv`。获准的受管包实例改用安装结果 `entry` 对应的绝对路径（安装目录下的 `.venv\Scripts\python.exe`）作为 `command`，将 `args` 换成 `-I`、`-B`、`-m`、`image_replicator`、`--project-root`、安装目录绝对路径六项，保留原工作区和代理选项。
 
-**凭据**　只读发现无需业务密钥。出图前由维护者为实际服务账号配置 `ZHENZHEN_GEMINILLM_API_KEY` 和 `ZHENZHEN_GPTIMAGEGEN_API_KEY`。已有用户环境变量可沿用。需要文件时仅在安装根的 `.env` 缺失时复制 `.env.example`，在本地私密编辑器中填写，保留现有权限。安装根配置优先，缺失字段才回退到进程或用户环境，空值会阻止回退。不要把密钥放入客户端片段、业务目录或日志。
+**仅当输入契约显示 Seedance 时**　维护者重启 MCP 后读取 `replicator://input-contract`。若 `provider` 为 `seedance`，该连接只读 `ZHENZHEN_IMAGE_API_KEY`，依次从安装根 `.env`、进程环境、Windows 用户环境取值。已有文件只补缺项，勿写入空值或重复字段，保留旧密钥供旧版使用。修改后重启客户端，确认 `credential_name` 与模型列表。只读发现不能证明密钥有效。获准执行后会上传素材到 `api.seedance.nz`，默认用 NB3 出图并人工复核。旧任务先用原 `run_id` 查询，保留已完成图和未决回执，不跨供应商重发。以下旧版配置与此候选功能分开使用。
+
+**v0.1.12 凭据**　只读发现无需业务密钥。出图前由维护者为实际服务账号配置 `ZHENZHEN_GEMINILLM_API_KEY` 和 `ZHENZHEN_GPTIMAGEGEN_API_KEY`。已有用户环境变量可沿用。需要文件时仅在安装根的 `.env` 缺失时复制 `.env.example`，在本地私密编辑器中填写，保留现有权限。安装根配置优先，缺失字段才回退到进程或用户环境，空值会阻止回退。不要把密钥放入客户端片段、业务目录或日志。
 
 ### Codex CLI · `config.toml`
 

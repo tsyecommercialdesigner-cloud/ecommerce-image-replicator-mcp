@@ -1,0 +1,6 @@
+{
+  "previous_plan_hash": "sha256:f993aae086b35116145f0aa80d9d7b1a98d7365dcf17caea7ea6ee788f8220d5",
+  "previous_revision": 1,
+  "reason": "维护者明确指定自动复核改为 zhenzhen/gm-4-hydrogen，其余保持原有已批准五阶段计划、离线实施和禁止提交等边界。",
+  "evidence": "scope changed: passing evidence invalidated; failures retained"
+}

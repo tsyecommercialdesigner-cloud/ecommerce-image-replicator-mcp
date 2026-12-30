@@ -1,0 +1,36 @@
+{
+  "mode": "inline",
+  "source": "approved-plan",
+  "rationale": "维护者确认保留 migrate-seedance-provider，按独立核验建议追加 6.1–6.5，纳入 C1、C2、C3、W1、W2 及反例与正常对照。本轮仅更新规划和严格校验，实施待后续指示。",
+  "waves": [
+    {
+      "id": "implementation",
+      "strategy": "serial",
+      "tasks": [
+        "1.1",
+        "1.2",
+        "2.1",
+        "2.2",
+        "3.1",
+        "3.2",
+        "4.1",
+        "4.2",
+        "5.1",
+        "5.2",
+        "6.1",
+        "6.2",
+        "6.3",
+        "6.4",
+        "6.5"
+      ],
+      "depends_on": []
+    }
+  ],
+  "artifacts_hash": "sha256:578d092994cfa80aec224f682f97f40174016bcd2d62b4d0bc87e2e90b878a64",
+  "contract_hash": null,
+  "workflow": "full",
+  "revision": 3,
+  "schema_version": 2,
+  "review_policy": "final",
+  "hash": "sha256:cc111520e0517c7fb9ce6a8d3bfe4601e6fb6d94c73ec25a59949fe74c900848"
+}

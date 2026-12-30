@@ -3,17 +3,20 @@
 import copy
 import hashlib
 from pathlib import Path
+from typing import get_args
 
 from .analysis import UnverifiedHistory, freeze_evidence, inspect_analysis, prepare_reference
 from .design import (
     CopyValidationError,
+    check_known_prompt,
     effective_delta,
+    generation_prompt,
     resolve_copy,
     resolve_design,
-    validate_final_copy,
 )
 from .inputs import safe_path
-from .models import REFERENCE_POLICY
+from .models import REFERENCE_POLICY, ImageModel, old_provider
+from .provider import ModelLimit, check_image_limits
 from .receipts import conflict, legacy_conflicts, linked_image
 from .storage import canonical, digest
 
@@ -158,7 +161,7 @@ def _checked_target(settings, journal, manifest, index, expected=None):
                 break
             migrating = (
                 current.get("migration_sources", {}).get(iid)
-                if current["options"]["image_model"].startswith("gpt-image-2.6-")
+                if not current["options"]["image_model"].startswith("gpt-image-2.5-")
                 else None
             )
             # Later analysis children may inherit the migration metadata.
@@ -189,8 +192,14 @@ def _checked_target(settings, journal, manifest, index, expected=None):
                 if (
                     dest["migration_sources"][iid] != tid
                     or parent not in seen
-                    or not current["options"]["image_model"].startswith("gpt-image-2.5-")
-                    or not dest["options"]["image_model"].startswith("gpt-image-2.6-")
+                    or not old_provider(current["options"]["image_model"])
+                    or not (
+                        dest["options"]["image_model"] in get_args(ImageModel)
+                        or (
+                            current["options"]["image_model"].startswith("gpt-image-2.5-")
+                            and dest["options"]["image_model"].startswith("gpt-image-2.6-")
+                        )
+                    )
                 ):
                     return dict(BROKEN)
             elif (
@@ -229,6 +238,13 @@ def migration_source(service, parent, image_id):
             position = service.image_index(ancestor, image_id)
         except (ValueError, KeyError) as exc:
             raise RecoveryRejected("Missing analysis recovery parent or parent image") from exc
+        if ancestor["options"]["image_model"] != current["options"]["image_model"]:
+            # A verified prior 2.5 -> 2.6 transition begins a new analysis lineage.
+            if checked_target(
+                service.settings, service.journal, current, service.image_index(current, image_id)
+            ).get("error_code"):
+                raise RecoveryRejected("broken_recovery_link: inspect original migration")
+            break
         edge = service.journal.get(
             "analysis_recovery_link", job_key(ancestor["thread_id"], position)
         )
@@ -359,14 +375,17 @@ def recovery_barrier(settings, journal, manifest, index):
         return {"status": "generated_preserved", "artifact": saved.get("artifact")}
     link, receipt = linked_image(journal, key)
     if receipt and not (
-        manifest["options"]["image_model"].startswith("gpt-image-2.5-")
+        old_provider(manifest["options"]["image_model"])
         and receipt["status"] == "new"
         and not receipt.get("task_id")
         and not receipt.get("attempts")
     ):
         return {
             "status": "image_operation_exists",
-            "recovery_action": "resume_or_reconcile_original_image_operation",
+            "recovery_action": "inspect_original_t8_receipt"
+            if old_provider(manifest["options"]["image_model"])
+            and receipt["status"] != "downloaded"
+            else "resume_or_reconcile_original_image_operation",
         }
     if saved.get("phase") not in {
         None,
@@ -409,6 +428,8 @@ def preflight(settings, journal, manifest: dict, image_ids: list[str] | None = N
             continue
         try:
             job = prepare_reference(settings.workspace, original, readonly=True)
+            family = manifest["options"]["image_model"]
+            check_image_limits(family, job, manifest["products"])
             delta = effective_delta(manifest["product_context"], job["delta"])
             views: dict[str, dict] = {}
             results: dict[str, dict | None] = {}
@@ -428,6 +449,11 @@ def preflight(settings, journal, manifest: dict, image_ids: list[str] | None = N
                 ),
             )
             text = results["text"]
+            if (text is None or results["visual"] is None) and not any(
+                v["status"] in {"outcome_unknown", "blocked", "invalid_cache"}
+                for v in views.values()
+            ):
+                check_known_prompt(manifest, job, delta, text, results["visual"])
             if text is None:
                 row.update(status="analysis_required", copy_status="pending_text_analysis")
             else:
@@ -443,7 +469,12 @@ def preflight(settings, journal, manifest: dict, image_ids: list[str] | None = N
                             plan = resolve_design(
                                 job, manifest["product_context"], text, results["visual"]
                             )
-                            validate_final_copy(plan)
+                            check_image_limits(
+                                family,
+                                job,
+                                manifest["products"],
+                                generation_prompt(plan, job["transform"], family),
+                            )
                             row["design_sha256"] = digest(plan)
                         except ValueError as exc:
                             row.update(
@@ -457,6 +488,9 @@ def preflight(settings, journal, manifest: dict, image_ids: list[str] | None = N
             if any(v["status"] in {"blocked", "invalid_cache"} for v in views.values()):
                 row["status"] = "blocked"
                 row.setdefault("recovery_action", "prepare_analysis_recovery")
+        except ModelLimit as exc:
+            jobs.append({**row, "status": "blocked", **exc.diagnostic})
+            continue
         except UnverifiedHistory as exc:
             jobs.append({**row, "status": "blocked", **exc.diagnostic})
             continue
@@ -469,10 +503,10 @@ def preflight(settings, journal, manifest: dict, image_ids: list[str] | None = N
                 error_code="local_preflight_failed",
                 error_type=type(exc).__name__,
             )
-        if manifest["options"]["image_model"].startswith("gpt-image-2.5-"):
+        if old_provider(manifest["options"]["image_model"]):
             row.update(
                 status="blocked",
-                recovery_action="prepare_unsubmitted_images_with_2_6_and_authorize",
+                recovery_action="prepare_unsubmitted_images_with_seedance_and_authorize",
             )
         if any(v["status"] == "outcome_unknown" for v in row.get("analysis", {}).values()):
             row.update(
@@ -526,9 +560,9 @@ def _prepare_recovery(service, parent, updates, request_id, conn, version):
     if len(targets) != 1:
         raise RecoveryRejected("Choose one target_image_model for every selected image")
     target = targets.pop()
-    legacy = parent["options"]["image_model"].startswith("gpt-image-2.5-")
+    legacy = old_provider(parent["options"]["image_model"])
     if bool(target) != legacy:
-        raise RecoveryRejected("Supply target_image_model only for migration from 2.5")
+        raise RecoveryRejected("Supply target_image_model only for migration from T8")
     request_key = digest({"parent": parent["thread_id"], "request_id": request_id})
     extra = {"unknown_attempts", "accept_duplicate_charge", "verified_text", "verified_visual"}
     resolving = any(u.unknown_attempts for u in updates)
@@ -659,6 +693,8 @@ def _prepare_recovery(service, parent, updates, request_id, conn, version):
             ):
                 raise RecoveryRejected("Select a failed pre-image job with proven blocked analysis")
         job = copy.deepcopy(original)
+        if target:
+            job["canvas_model"] = target
         proofs = freeze_evidence(service.settings, journal, prepared, views)
         if proofs:
             job["analysis_evidence"] = proofs

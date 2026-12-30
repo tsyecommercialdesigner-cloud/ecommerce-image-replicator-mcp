@@ -35,11 +35,19 @@ from .models import (
     ProductContext,
     RevisionUpdate,
     RunOptions,
+    old_provider,
 )
 from .models import ReferenceReviewReport as ReviewReport
 from .postprocessing import recover_postprocessing
-from .provider import Provider, ProviderFailure, SubmissionUnknown
-from .receipts import linked_image
+from .provider import (
+    BACKUP_MODEL,
+    PRIMARY_MODEL,
+    REVIEW_MODEL,
+    Provider,
+    ProviderFailure,
+    SubmissionUnknown,
+)
+from .receipts import check_reconciliation, linked_image
 from .recovery import RecoveryRejected, checked_target, preflight, prepare_recovery
 from .routing import WorkspaceRouter
 from .runtime import StartupError, open_journal
@@ -63,7 +71,9 @@ and retained provider task_ids. prepare_revision uses parent_run_id in task mode
 Use preflight_run for per-image analysis/copy diagnostics without supplier calls.
 Stop on broken_recovery_link, missing_image_receipt or unverified_analysis_history.
 Follow verified recovery_run_id only. Never recreate an operation to bypass a block.
-prepare_analysis_recovery can migrate unsubmitted 2.5 jobs with target_image_model per update.
+prepare_analysis_recovery migrates unsubmitted T8 2.5/2.6 jobs with target_image_model per update.
+Never send pending T8 IDs to Seedance. Only inspect the original provider's receipts.
+Seedance uploads references and products before drawing. Manual review is the default.
 It also prepares selected blocked pre-image jobs, with corrected complete
 deltas and/or explicit failed text/visual retry scopes. It returns a linked recovery run_id;
 it never executes. Keep the original parent and successful artifacts. Reuse request_id for
@@ -142,11 +152,18 @@ class Service:
             link, record = linked_image(self.journal, f"{thread_id}:{index}")
             saved = self.journal.get("job_result", result_key(thread_id, index)) or {}
             if (
-                manifest["options"]["image_model"].startswith("gpt-image-2.5-")
-                and (not record or record.get("status") == "new")
+                old_provider(manifest["options"]["image_model"])
+                and manifest["version"] == 2
+                and (not record or (record.get("status") == "new" and not record.get("attempts")))
                 and not saved.get("artifact")
             ):
-                saved["recovery_action"] = "prepare_unsubmitted_images_with_2_6_and_authorize"
+                saved["recovery_action"] = "prepare_unsubmitted_images_with_seedance_and_authorize"
+            if (
+                old_provider(manifest["options"]["image_model"])
+                and record
+                and record.get("status") in {"pending", "success", "unknown", "submitting"}
+            ):
+                saved["recovery_action"] = "inspect_original_t8_receipt"
             if manifest["version"] == 2 and not record and not saved.get("artifact") and pending:
                 try:
                     check_pending(
@@ -171,6 +188,7 @@ class Service:
                     "reference_sha256": job["sha256"],
                     "status": record["status"] if record else "not_submitted",
                     "task_id": record.get("task_id") if record else None,
+                    "resolution": record.get("resolution") if record else None,
                     "request_model": record.get("request_model", record.get("model"))
                     if record and record["attempts"]
                     else None,
@@ -350,9 +368,9 @@ class Service:
                     else parent.get("product_context", ProductContext().model_dump())
                 ),
             )
-            if parent["options"]["image_model"].startswith("gpt-image-2.5-"):
+            if old_provider(parent["options"]["image_model"]):
                 raise ValueError(
-                    "Prepare a separate 2.6 task for selected images; "
+                    "Prepare a separate Seedance task for selected images; "
                     "legacy revisions cannot silently switch models"
                 )
             child["options"] = RunOptions.model_validate(parent["options"]).model_dump()
@@ -452,7 +470,11 @@ class Service:
                     "Obsolete redesign run has no submitted tasks; prepare a reference-first run"
                 )
         self.settings.validate_execution()
-        keys = read_keys(self.settings.project_root)
+        keys = (
+            {}
+            if old_provider(manifest["options"]["image_model"])
+            else read_keys(self.settings.project_root)
+        )
 
         async def worker():
             provider = None
@@ -576,6 +598,13 @@ def create_server(
                 "state_directory": str(router.state_dir),
                 "task_identity": "run_id routes to immutable workspace/thread_id binding",
                 "run_options_schema": RunOptions.model_json_schema(),
+                "analysis_models": {
+                    "primary": PRIMARY_MODEL,
+                    "backup": BACKUP_MODEL,
+                    "review": REVIEW_MODEL,
+                },
+                "provider": "seedance",
+                "credential_name": "ZHENZHEN_IMAGE_API_KEY",
                 "delta_item_schema": Delta.model_json_schema(),
                 "product_context_schema": ProductContext.model_json_schema(),
                 "review_schema": ReviewReport.model_json_schema(),
@@ -705,7 +734,7 @@ def create_server(
         """Prepare linked recovery for selected blocked jobs with no image receipt; never executes.
 
         For unverified_analysis_history restore original analysis settings and preflight offline.
-        For 2.5 migration set target_image_model on each update. Follow existing recovery links.
+        For T8 migration set target_image_model on each update. Follow existing recovery links.
         For broken_recovery_link inspect the original task. Never branch or retry that image.
         Follow preflight recovery_action. For missing_image_receipt reconcile the original
         image. For outside_analysis_recovery inspect the failed stage before retrying.
@@ -864,6 +893,8 @@ def create_server(
             manifest = service.manifest(local_id)
             if index < 0 or index >= len(manifest["jobs"]):
                 raise ValueError("Invalid job index")
+            if old_provider(manifest["options"]["image_model"]):
+                raise ValueError("Cannot reconcile a T8 task through Seedance")
             validate_task_id(task_id)
             lock = portalocker.Lock(
                 str(
@@ -879,13 +910,18 @@ def create_server(
                     raise ValueError("No submission to reconcile")
                 if record["status"] not in {"unknown", "submitting"}:
                     raise ValueError("Only unknown submissions may be reconciled")
+                if old_provider(record.get("model", "")):
+                    raise ValueError("T8 receipts cannot be reconciled at Seedance")
+                check_reconciliation(service.journal, link["key"], task_id)
                 provider = Provider(service.settings, read_keys(settings.project_root))
                 try:
-                    await provider.query(task_id)
+                    result = await provider.query(task_id)
+                    record.update(status="pending", task_id=task_id)
+                    if result["status"] == "SUCCESS":
+                        record["provider_success"] = True
+                    service.journal.put("image", link["key"], record)
                 finally:
                     await provider.close()
-                record.update(status="pending", task_id=task_id)
-                service.journal.put("image", link["key"], record)
             return router.expose(service, service.status(local_id))
         except Exception as exc:
             raise ToolError(f"Reconciliation failed ({type(exc).__name__})") from None
@@ -904,6 +940,8 @@ def positive_limit(value: str) -> int:
 
 
 def main():
+    # HTTPX INFO logs include the complete request URL, including temporary signatures.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(description="Ecommerce image replicator MCP stdio server")
     parser.add_argument(
         "--project-root",

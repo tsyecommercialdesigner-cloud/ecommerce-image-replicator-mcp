@@ -1,0 +1,6 @@
+{
+  "previous_plan_hash": "sha256:035953289f4b4fdd0b8c26f21c1fdb1644662a0c12d824e5a2bebc0b7deafa40",
+  "previous_revision": 2,
+  "reason": "维护者确认保留 migrate-seedance-provider，按独立核验建议追加 6.1–6.5，纳入 C1、C2、C3、W1、W2 及反例与正常对照。本轮仅更新规划和严格校验，实施待后续指示。",
+  "evidence": "scope changed: passing evidence invalidated; failures retained"
+}

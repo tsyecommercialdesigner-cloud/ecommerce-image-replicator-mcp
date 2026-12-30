@@ -26,15 +26,28 @@ state = json.loads(state_file.read_text()) if state_file.exists() else {"posts":
 
 
 class Provider:
+    async def prepare_request(self, body):
+        return body
+
     async def analyze(self, body):
         raise AssertionError("Fixture supplies analysis; no LLM allowed")
 
     async def submit(self, body):
         assert phase == "seed", "Upgrade/recovery must not submit again"
-        state["posts"].append(body["size"])
+        if "images" in body:
+            with Image.open(io.BytesIO(base64.b64decode(body["images"][0].split(",")[1]))) as ref:
+                state["posts"].append(f"{ref.width}x{ref.height}")
+        else:
+            state["posts"].append(body["size"])
         return "fixture_" + str(len(state["posts"]))
 
     async def query(self, task_id):
+        if (
+            phase == "upgrade"
+            and "ZHENZHEN_IMAGE_API_KEY" in read_keys(installation)
+            and state.get("legacy")
+        ):
+            raise AssertionError("T8 id must stay local")
         if phase == "seed" and task_id == "fixture_2":
             raise asyncio.CancelledError  # persist pending receipt at a real graph boundary
         size = state["posts"][int(task_id.split("_")[1]) - 1]
@@ -62,6 +75,7 @@ async def main():
         Image.new("RGB", (128, 128), "red").save(workspace / "products/product.png")
         (workspace / "brief/product.md").write_text("Offline fixture", encoding="utf-8")
         (workspace / "prompts/group.json").write_text('[{"texts":[],"scene":"fixture"}]')
+        state["legacy"] = "ZHENZHEN_IMAGE_API_KEY" not in keys
         state["threads"] = []
         for concurrency in (1, 2):
             (workspace / "prompts/group.json").write_text(
@@ -79,7 +93,20 @@ async def main():
             result = await ImageWorkflow(settings, service.journal, Provider()).execute(
                 service.manifest(thread)
             )
-            assert result["generation_complete"]
+            if (
+                phase == "upgrade"
+                and "ZHENZHEN_IMAGE_API_KEY" in keys
+                and service.manifest(thread)["options"]["image_model"].startswith("gpt-image-")
+            ):
+                # Never forward a pending T8 id to Seedance. Rollback resumes it at T8.
+                row = service.status(thread)["jobs"][0]
+                if thread == state["threads"][1]:
+                    assert row["status"] == "pending" and row["task_id"] == "fixture_2"
+                    assert row["recovery_action"] == "inspect_original_t8_receipt"
+                else:
+                    assert row["artifact"]
+            else:
+                assert result["generation_complete"]
     assert len(state["posts"]) == 2
     receipts = sorted(record["task_id"] for _, record in service.journal.records("image"))
     assert receipts == ["fixture_1", "fixture_2"]
