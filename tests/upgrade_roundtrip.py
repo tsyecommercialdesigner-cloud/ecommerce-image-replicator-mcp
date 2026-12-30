@@ -214,6 +214,7 @@ def windows_matrix(args, temporary, env, run, report):
             run(["uv", "sync", "--locked", "--no-dev", "--python", "3.12.14"], app)
         config = app / ".env"
         config.write_text(
+            "ZHENZHEN_IMAGE_API_KEY=fixture-not-a-real-key\n"
             "ZHENZHEN_GEMINILLM_API_KEY=fixture-not-a-real-key\n"
             "ZHENZHEN_GPTIMAGEGEN_API_KEY=fixture-not-a-real-key\n"
         )
@@ -365,6 +366,7 @@ def main():
             private = install / ".env"
             if phase == "seed":
                 private.write_text(
+                    "ZHENZHEN_IMAGE_API_KEY=fixture-not-a-real-key\n"
                     "ZHENZHEN_GEMINILLM_API_KEY=fixture-not-a-real-key\n"
                     "ZHENZHEN_GPTIMAGEGEN_API_KEY=fixture-not-a-real-key\n"
                 )

@@ -96,6 +96,28 @@ def linked_image(journal: Journal, binding: str):
         return link, receipt if valid_receipt(receipt) else None
 
 
+def check_reconciliation(journal: Journal, operation: str, task_id: str) -> None:
+    """Reject known conflicts in this workspace before querying a supplied ID."""
+    for key, row in journal.records("image"):
+        if key != operation and row.get("task_id") == task_id:
+            raise SubmissionUnknown("Task ID belongs to another operation")
+        # Even on this operation, an earlier failed attempt is not the missing receipt.
+        if any(
+            isinstance(item, dict) and item.get("task_id") == task_id
+            for item in row.get("history") or []
+        ):
+            raise SubmissionUnknown("Task ID belongs to an earlier attempt")
+    for binding, saved in journal.records("job_result"):
+        if saved.get("task_id") != task_id:
+            continue
+        link = journal.get("run_job", binding) or {}
+        if (
+            saved.get("operation", link.get("key")) != operation
+            or link.get("key", operation) != operation
+        ):
+            raise SubmissionUnknown("Task ID belongs to a different saved result")
+
+
 def bind_operation(journal: Journal, binding: str, key: str) -> dict:
     with journal.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")

@@ -7,7 +7,7 @@ from pathlib import Path
 from .images import prepared_png, preprocess
 from .inputs import safe_path
 from .models import TextBatch, VisualBatch
-from .provider import LEGACY_PRIMARY, PRIMARY_MODEL, ProviderFailure, analysis_body
+from .provider import LEGACY_PRIMARY, PRIMARY_MODEL, T8_PRIMARY, ProviderFailure, analysis_body
 from .receipts import same_source
 from .storage import digest
 
@@ -104,9 +104,9 @@ def analysis_key(
     return digest({"base": key, "recovery_scopes": scopes}) if any(scopes) else key
 
 
-def contract_key(settings, kind, batch, schema):
+def contract_key(settings, kind, batch, schema, model=PRIMARY_MODEL):
     # Keep prompt, identity, order and retry scopes. Only the runtime token cap varies.
-    return analysis_key(replace(settings, max_output_tokens=None), kind, batch, schema)
+    return analysis_key(replace(settings, max_output_tokens=None), kind, batch, schema, model)
 
 
 def member_matches(settings, row, job):
@@ -191,15 +191,22 @@ def freeze_evidence(settings, journal, job, views):
             continue
         schema = (TextBatch if kind == "text" else VisualBatch).model_json_schema()
         stable = contract_key(settings, kind, [job], schema)
-        binding = journal.get("analysis_contract", stable) or {}
+        binding = (
+            journal.get("analysis_contract", stable)
+            or journal.get(
+                "analysis_contract", contract_key(settings, kind, [job], schema, T8_PRIMARY)
+            )
+            or {}
+        )
         for cap in dict.fromkeys([settings.max_output_tokens, None, binding.get("tokens")]):
             cfg = replace(settings, max_output_tokens=cap)
             if any(
                 analysis_key(cfg, kind, [job], schema, m) == key
-                for m in (PRIMARY_MODEL, LEGACY_PRIMARY)
+                for m in (PRIMARY_MODEL, T8_PRIMARY, LEGACY_PRIMARY)
             ):
                 proofs[key] = dict(
                     kind=kind,
+                    canvas_model=job.get("canvas_model", ""),
                     tokens=cap,
                     contract=stable,
                     scope=job.get("analysis_retry_scopes", {}).get(kind),
@@ -217,13 +224,23 @@ def verified_evidence(settings, journal, job):
         kind = proof["kind"]
         schema = (TextBatch if kind == "text" else VisualBatch).model_json_schema()
         original = {**job, "analysis_retry_scopes": {kind: proof["scope"]}}
+        if proof.get("canvas_model", job.get("canvas_model", "")) != job.get("canvas_model", ""):
+            # Validate the saved request against the actual prior padding, never a new URL.
+            original = prepare_reference(
+                settings.workspace,
+                {**original, "canvas_model": proof["canvas_model"]},
+                readonly=True,
+            )
         cfg = replace(settings, max_output_tokens=proof["tokens"])
         if (
             proof["members"] != [job["image_id"]]
-            or contract_key(cfg, kind, [original], schema) != proof["contract"]
+            or proof["contract"]
+            not in {
+                contract_key(cfg, kind, [original], schema, m) for m in (PRIMARY_MODEL, T8_PRIMARY)
+            }
             or not any(
                 analysis_key(cfg, kind, [original], schema, m) == key
-                for m in (PRIMARY_MODEL, LEGACY_PRIMARY)
+                for m in (PRIMARY_MODEL, T8_PRIMARY, LEGACY_PRIMARY)
             )
         ):
             raise UnverifiedHistory()
@@ -282,11 +299,21 @@ def historical_guard(settings, journal, batch, requested_kind):
             sparse.pop(key)
     if not sparse:
         return
-    inputs = {(j["image_id"], digest(j.get("analysis_retry_scopes"))): j for j in batch}
+    inputs = {
+        (j["image_id"], j.get("canvas_model"), digest(j.get("analysis_retry_scopes"))): j
+        for j in batch
+    }
     for manifest in manifests.values():
         if manifest.get("version") == 2:
             for job in manifest["jobs"]:
-                inputs.setdefault((job["image_id"], digest(job.get("analysis_retry_scopes"))), job)
+                inputs.setdefault(
+                    (
+                        job["image_id"],
+                        job.get("canvas_model"),
+                        digest(job.get("analysis_retry_scopes")),
+                    ),
+                    job,
+                )
     scopes = (
         (settings, replace(settings, max_output_tokens=None))
         if settings.max_output_tokens
@@ -305,7 +332,7 @@ def historical_guard(settings, journal, batch, requested_kind):
         for kind, model in (("text", TextBatch), ("visual", VisualBatch)):
             schema = model.model_json_schema()
             for cfg in scopes:
-                for primary in (LEGACY_PRIMARY, PRIMARY_MODEL):
+                for primary in (LEGACY_PRIMARY, T8_PRIMARY, PRIMARY_MODEL):
                     key = analysis_key(cfg, kind, [job], schema, primary)
                     row = sparse.pop(key, None)
                     if row and kind == requested_kind and outcome_unknown(row):
@@ -351,27 +378,45 @@ def lookup_analysis(settings, journal, kind: str, batch: list[dict], schema: dic
         return key, batch[0]["verified_analysis"][kind].copy()
     stable = contract_key(settings, kind, batch, schema)
     binding = journal.get("analysis_contract", stable)
+    bound_model = PRIMARY_MODEL
+    if not binding:
+        bound_model = T8_PRIMARY
+        binding = journal.get(
+            "analysis_contract", contract_key(settings, kind, batch, schema, bound_model)
+        )
     if binding:
         original = analysis_key(
-            replace(settings, max_output_tokens=binding["tokens"]), kind, batch, schema
+            replace(settings, max_output_tokens=binding["tokens"]), kind, batch, schema, bound_model
         )
         if binding["key"] != original or not journal.get("llm", original):
             raise ValueError("Broken analysis contract binding")
         candidates = [original]
     else:
-        candidates = [key, analysis_key(settings, kind, batch, schema, LEGACY_PRIMARY)]
+        candidates = [
+            key,
+            *[analysis_key(settings, kind, batch, schema, m) for m in (T8_PRIMARY, LEGACY_PRIMARY)],
+        ]
         if len(batch) == 1:
             inherited = [
                 k
-                for k, v in batch[0].get("analysis_evidence", {}).items()
-                if v["kind"] == kind and v["contract"] == stable
+                for k, v in verified_evidence(settings, journal, batch[0])
+                if v["kind"] == kind
+                and v["scope"] == batch[0].get("analysis_retry_scopes", {}).get(kind)
             ]
             if len(inherited) > 1:
                 raise UnverifiedHistory()
             candidates = inherited + candidates
         if settings.max_output_tokens is not None:
             base = replace(settings, max_output_tokens=None)
-            candidates.extend([stable, analysis_key(base, kind, batch, schema, LEGACY_PRIMARY)])
+            candidates.extend(
+                [
+                    stable,
+                    *[
+                        analysis_key(base, kind, batch, schema, m)
+                        for m in (T8_PRIMARY, LEGACY_PRIMARY)
+                    ],
+                ]
+            )
     for candidate in dict.fromkeys(candidates):
         current = journal.get("llm", candidate)
         if current is not None:
@@ -405,12 +450,19 @@ def prepare_reference(root: Path, job: dict, *, readonly: bool = False) -> dict:
     original = Path(job["path"]).read_bytes()
     if hashlib.sha256(original).hexdigest() != job["sha256"]:
         raise ValueError("Frozen reference changed")
+    family = job.get("canvas_model", "")
     if readonly:
-        transform, png = prepared_png(Path(job["path"]))
+        transform, png = prepared_png(Path(job["path"]), family)
         return {**job, "transform": transform, "prepared_png": png}
-    key = digest({"image_id": job["image_id"], "sha256": job["sha256"]})
+    key = digest(
+        {
+            "image_id": job["image_id"],
+            "sha256": job["sha256"],
+            **({"family": family} if family else {}),
+        }
+    )
     target = safe_path(root, f".replicator/prepared-v2/{key}.png", exists=False)
-    transform = preprocess(Path(job["path"]), target)
+    transform = preprocess(Path(job["path"]), target, family)
     return {**job, "transform": transform, "prepared_path": str(target)}
 
 

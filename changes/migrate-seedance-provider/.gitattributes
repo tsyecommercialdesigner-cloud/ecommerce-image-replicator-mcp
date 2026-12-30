@@ -1,0 +1,5 @@
+# Preserve the approved Spec Superflow input and review hashes on checkout.
+* text eol=lf
+proposal.md text eol=crlf
+tasks.md text eol=crlf
+specs/seedance-provider/spec.md text eol=crlf

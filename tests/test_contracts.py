@@ -52,20 +52,25 @@ def test_geometry_constraints(size):
     assert 0 <= x < right <= w and 0 <= y < bottom <= h
 
 
-@pytest.mark.parametrize("family", ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"])
 @pytest.mark.parametrize(
-    "length,suffix", [(1024, ""), (1040, "-2k"), (2048, "-2k"), (2064, "-4k"), (4096, "-4k")]
+    "family", ["zhenzhen-image-g-v2.6-flare", "zhenzhen-image-g-v2.6-sunburst"]
+)
+@pytest.mark.parametrize(
+    "length,suffix", [(1024, ""), (1040, "-2k"), (2048, "-2k"), (2064, "-4k"), (3840, "-4k")]
 )
 def test_model_routing_boundaries(family, length, suffix):
+    from image_replicator.images import image_parameters
+
     short = 640 if length <= 1040 else 1920
-    assert route_image_model(family, [length, short]) == family + suffix
-    assert route_image_model(family, [short, length]) == family + suffix
+    assert image_parameters(family, [length, short])["resolution"] == (suffix.lstrip("-") or "1k")
+    assert route_image_model(family, [length, short]) == family
+    assert route_image_model(family, [short, length]) == family
 
 
 def test_preprocess_can_preserve_4096_long_edge():
     assert geometry(4096, 2016)["canvas"] == [4096, 2016]
-    with pytest.raises(ValueError, match="4096"):
-        route_image_model("gpt-image-2.6-flare", [4112, 1024])
+    with pytest.raises(ValueError, match="3840"):
+        route_image_model("zhenzhen-image-g-v2.6-flare", [4112, 1024])
 
 
 def test_roundtrip_size_format_and_mismatch(tmp_path):
@@ -108,12 +113,21 @@ def test_text_box_bounds():
 
 
 def test_credentials_priority_and_strict_errors(tmp_path, monkeypatch):
+    assert KEYS == ("ZHENZHEN_IMAGE_API_KEY",)
+    monkeypatch.delenv(KEYS[0], raising=False)
+    monkeypatch.setenv("ZHENZHEN_GPTIMAGEGEN_API_KEY", "old")
+    monkeypatch.setattr("image_replicator.config.windows_user_value", lambda name: None)
+    with pytest.raises(ValueError, match="Missing credential"):
+        read_keys(tmp_path)
+    monkeypatch.setattr("image_replicator.config.windows_user_value", lambda name: "user")
+    assert read_keys(tmp_path) == {KEYS[0]: "user"}
     for key in KEYS:
         monkeypatch.setenv(key, "test-process-value")
     path = tmp_path / ".env"
     path.write_text(f"{KEYS[0]}=test-file-value\n")
     assert read_keys(tmp_path)[KEYS[0]] == "test-file-value"
-    assert read_keys(tmp_path)[KEYS[1]] == "test-process-value"
+    path.unlink()
+    assert read_keys(tmp_path)[KEYS[0]] == "test-process-value"
     for content in [f"{KEYS[0]}=\n", f"{KEYS[0]}=a\n{KEYS[0]}=b\n", 'key="unterminated']:
         path.write_text(content)
         with pytest.raises(ValueError) as caught:
@@ -132,7 +146,13 @@ def test_brief_snapshot_is_stable(workspace):
 
 @pytest.mark.parametrize(
     "name",
-    ["gpt-image-2.5-flare", "gpt-image-2.6-flare-4k", "gpt-image-2.6-sunburst-2k", "unknown"],
+    [
+        "gpt-image-2.5-flare",
+        "gpt-image-2.6-flare",
+        "zhenzhen-image-g-v2.6-flare-4k",
+        "zhenzhen-image-g-v2.6-sunburst-2k",
+        "unknown",
+    ],
 )
 def test_reject_non_family(name):
     with pytest.raises(ValueError):
@@ -144,10 +164,37 @@ def test_reject_non_family(name):
 )
 def test_forbidden_canvas(canvas):
     with pytest.raises(ValueError):
-        route_image_model("gpt-image-2.6-flare", canvas)
+        route_image_model("zhenzhen-image-g-v2.6-flare", canvas)
 
 
 def test_pixel_boundaries():
-    family = "gpt-image-2.6-sunburst"
+    family = "zhenzhen-image-g-v2.6-sunburst"
     assert route_image_model(family, [1024, 640]) == family
-    assert route_image_model(family, [3840, 2160]) == family + "-4k"
+    assert route_image_model(family, [3840, 2160]) == family
+
+
+@pytest.mark.parametrize(
+    "family",
+    ["zhenzhen-image-nb-3", "zhenzhen-image-nb-3-lowprice", "zhenzhen-image-g-v2.6-lowprice"],
+)
+def test_ratio_wire_and_restore(tmp_path, family):
+    from image_replicator.images import image_parameters
+
+    params = image_parameters(family, [1280, 1600])
+    if "nb-3" in family:
+        assert params == dict(model=family, aspect_ratio="4:5", resolution="2K")
+    else:
+        assert params == dict(
+            model=family, size="4:5", metadata={"resolution": "2k"}, n=1, output_format="png"
+        )
+        assert image_parameters(family, geometry(500, 1000, family)["canvas"])["size"] == "1:2"
+        assert image_parameters(family, geometry(800, 1600, family)["canvas"])["size"] != "1:2"
+    for w, h in [(790, 857), (300, 5000)]:
+        t = geometry(w, h, family)
+        raw = tmp_path / "in.png"
+        img = Image.new("RGB", tuple(t["canvas"]), "white")
+        img.paste("red", tuple(t["crop"]))
+        img.save(raw)
+        out = postprocess(raw, tmp_path / f"out{h}", t)
+        with Image.open(out) as final:
+            assert final.size == (w, h) and final.getextrema() == ((255, 255), (0, 0), (0, 0))

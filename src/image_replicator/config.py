@@ -9,7 +9,7 @@ from typing import Literal
 
 from dotenv.parser import parse_stream
 
-KEYS = ("ZHENZHEN_GEMINILLM_API_KEY", "ZHENZHEN_GPTIMAGEGEN_API_KEY")
+KEYS = ("ZHENZHEN_IMAGE_API_KEY",)
 
 
 def windows_user_value(name: str) -> str | None:
@@ -72,7 +72,7 @@ class Settings:
     max_input_bytes: int | None = None
     max_input_pixels: int | None = None
     http_timeout: float | None = None
-    base_url: str = field(default="https://ai.t8star.org", init=False)
+    base_url: str = field(default="https://api.seedance.nz", init=False)
     proxy_mode: Literal["environment", "direct"] = "environment"
 
     def __post_init__(self):

@@ -14,6 +14,9 @@ from .storage import atomic_write, canonical
 
 
 def redact_error(value: str, request: dict, secrets: dict) -> str:
+    # Embedded JSON can escape any ASCII character in a signed URL, including the scheme.
+    value = re.sub(r"\\u00([2-7][0-9a-fA-F])", lambda m: chr(int(m[1], 16)), value)
+    value = value.replace(r"\/", "/")
     # Known credentials are removed before truncation, including common encoded echoes.
     for secret in secrets.values():
         if secret:

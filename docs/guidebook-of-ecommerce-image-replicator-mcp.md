@@ -1,14 +1,16 @@
 # 电商竞品图复刻 MCP：消费端 Agent 使用手册
 
-> v0.1.8 优先读取 `replicator://input-contract` 的 `run_options_schema`。新任务只传 `gpt-image-2.6-flare`（默认）或 `gpt-image-2.6-sunburst`，无需手填后缀。按提交画布长边 1024 / 2048 / 4096 分档，总像素仅校验合法性。Flare 4K 的 model 保留 -4k，request_model 传基础名。已发布 v0.1.7 仍用 2.5，按实际连接的工具 schema 选择。
+> 先读 `replicator://input-contract`。仅当 `provider=seedance` 时使用 `ZHENZHEN_IMAGE_API_KEY`，默认 `zhenzhen-image-nb-3`，可选 `zhenzhen-image-nb-3-lowprice`、`zhenzhen-image-g-v2.6-flare`、`zhenzhen-image-g-v2.6-sunburst`、`zhenzhen-image-g-v2.6-lowprice`。不要追加尺寸后缀。主分析与可选 vision 复核用 `zhenzhen/gm-4-hydrogen`，备用分析用 `zhenzhen/gm-helium`。默认 manual。执行前确认外发素材及费用授权，上传限流先等额度恢复，按原 run_id 查询再继续。禁止输出密钥、签名链接或向新服务提交旧任务号。旧版以当前连接的枚举为准。
 >
 > 升级后先查原 run_id，已有任务号继续查询，已成功直接复用，结果未知先核对。旧 v2 未提交图使用 prepare_analysis_recovery，逐项传 target_image_model 迁移，获授权后执行关联任务。回滚时保留两代记录，旧客户端不得重放新请求。分析失败先看 terminal_http，单有 HTTP 状态码不代表终态。
 >
+> `model_input_limit` 表示本地超限，核对该图的输入数、文件大小和完整提示词后调整，禁止自动换模。旧 T8 任务出现 `inspect_original_t8_receipt` 时保留原记录，未决项交原供应商核对。只有 `prepare_unsubmitted_images_with_seedance_and_authorize` 才用 `prepare_analysis_recovery` 显式指定同一个 `target_image_model`，检查返回的新 run_id 后再取得执行授权。
+
 > 遇到分析 `outcome_unknown` 或 `verify_analysis_outcome` 立即暂停该图。用 `preflight_run` 读取对应图和分析项的 `attempt_id`，请操作者核对。仅凭没有绘图编号不能断定分析免费。禁止改增量、迁移、改用备用模型或手填分析绕过核对。核实结果或明确接受重复收费风险后，按指南逐项准备恢复，执行另需授权。
 
 本文写给调用 MCP 的 Agent，不是 MCP 开发约定。先完整阅读，再准备输入或执行；工具 schema 和当前连接返回的契约优先于示例。不要声称完成未执行的检查。
 
-本手册适用于 v0.1.8（12 个工具），包含v0.1.6的 `preflight_run`、`prepare_analysis_recovery`，安装和升级以在线MANUAL为准。已发布 v0.1.5 及更早版本没有这两个工具；不能只复制手册就改变服务能力。发现工具缺失时报告版本差异，请操作者更新实际服务并重启当前连接，不自行安装开发版、改 Host 配置或杜撰调用。
+本手册适用于当前源码（12 个工具），包含v0.1.6的 `preflight_run`、`prepare_analysis_recovery`，安装和升级以在线MANUAL为准。已发布 v0.1.5 及更早版本没有这两个工具；不能只复制手册就改变服务能力。发现工具缺失时报告版本差异，请操作者更新实际服务并重启当前连接，不自行安装开发版、改 Host 配置或杜撰调用。
 
 ## 1. 接手时先做什么
 
@@ -155,9 +157,15 @@ blocked不是跨阶段通用的“永远终态”。普通中断可沿原ID恢�
 
 ### 先看诊断，再准备
 
-v0.1.8 遇到 `prepare_unsubmitted_images_with_2_6_and_authorize` 时，使用原 run_id 调用 prepare_analysis_recovery。每项 updates 指定 image_id 和相同的 target_image_model，例如 gpt-image-2.6-flare。仅在需要重置失败分析时加 retry_kinds。沿恢复链复用成功结果，不要重新扫描目录建任务。预检确认耗尽时，即使未执行过也可直接准备恢复，不调用 execute_run 制造失败。重复准备沿用同一 request_id，查询返回的关联 run_id，另行授权执行。
+遇到 `prepare_unsubmitted_images_with_seedance_and_authorize` 时，使用原 run_id 调用 prepare_analysis_recovery。每项 updates 指定 image_id 和相同的 target_image_model，例如 zhenzhen-image-nb-3。仅在需要重置失败分析时加 retry_kinds。沿恢复链复用成功结果，不要重新扫描目录建任务。预检确认耗尽时，即使未执行过也可直接准备恢复，不调用 execute_run 制造失败。重复准备沿用同一 request_id，查询返回的关联 run_id，另行授权执行。
 
-分析主备依次为 `gemini-4-hydrogen` 和 `gemini-4-neon`，自动复核只用主模型一次。升级后预检按同一批次、契约与恢复范围兼容旧键，复用有效成功缓存并保留已耗次数。旧复核已启动但无结论时转人工。回滚前核对两代请求记录，禁止用旧实例重放未知结果。
+遇到 `inspect_original_t8_receipt` 时仅在旧服务核对原回执。不要向 Seedance 查询、绑定、重绘或重建任务。下载中断时仅对新服务的原任务号恢复查询，勿复制临时链接。NB3 标准版和低价版最多 14 张输入、提示词分别为 10000 和 5000 字符，低价每图最多 10 MB。GPT 最多 16 张输入、32000 字符。计入参考图和 MCP 生成的完整提示词，超限先核对再调整输入。
+
+NB3 低价版会自动精简内部说明。遇到 `model_input_limit`，核对该图输入数量、文件大小和重复文案，保留产品事实、关键动作与品牌要求。不得自行删减必要内容或换模。若之前为 `analysis_required`，可能已产生分析费用。
+
+提交超时后先用原 `run_id` 查询。有任务号就沿原号恢复。只有未决且已核实原提交号码时才调用 `reconcile_submission`。误填旧供应商或其他操作的号码会被拒绝，请核对原记录，勿逐个试号。补绑后若出现成功与失败矛盾，保留原号并请操作者核实，禁止重绘。分析或复核拒绝回显的上传链接时，不要把签名链接写回增量或日志。复核失败已有成图时转人工验收。
+
+分析主备依次为 `zhenzhen/gm-4-hydrogen` 和 `zhenzhen/gm-helium`，自动复核只用主模型一次。升级后预检按同一批次、契约与恢复范围兼容旧键，复用有效成功缓存并保留已耗次数。旧复核已启动但无结论时转人工。回滚前核对两代请求记录，禁止用旧实例重放未知结果。
 
 分析失败时将 get_run 与 preflight_run 逐图对照。model、http_status、diagnostic_id 仅报告最后尝试可核实的证据，旧记录缺字段时可为空。http_status 为空无法证明网络故障或模型下线。terminal_http=true（例如 404）须修复并确认后才能显式重试。429、503 耗尽且 terminal_http=false 时先处理限流或服务问题，再按失败 kind 准备恢复，无需终态确认。provider_requests 为零不能排除分析费用。
 
@@ -251,11 +259,11 @@ v0.1.7对所有模型按实际尺寸触发补偿，不改变模型路由。尺�
 本文件在仓库 `docs/` 维护；`output-docs/docs/` 提供相同的可复制副本。把三种约定之一放到消费项目根目录时，必须同时合并相邻 `docs/guidebook-of-ecommerce-image-replicator-mcp.md`，保留原文件，不覆盖项目已有开发约定。三种约定只是入口，不代替当前连接的schema。
 
 
-## v0.1.8 恢复检查
+## 恢复检查
 
 分析前与绘图提交前均检查同工作区未决回执。出现 conflict_run_id 时先查询该任务的 conflict_index。已有编号沿原任务恢复，未知结果先核对，禁止改大小写、改增量或换系列重试。
 
-## 分析请求发出后失去响应（v0.1.8 ）
+## 分析请求发出后失去响应
 
 1. `get_run` 出现 `analysis_outcome_unknown` 时，保留原 run_id。调用 `preflight_run`，按 `jobs[].image_id` 找到 `analysis.text` 或 `analysis.visual`。记录该项的 `attempt_id`、型号和次数。即使上次有 HTTP 错误，也不能拿它推断这次结果。不要向外发原图、密钥或原始响应。
 2. 让操作者向供应商核对该次分析。调用 `prepare_analysis_recovery` 时沿用原 run_id，固定 request_id，按图提交 updates。将所有未决项的类型和尝试标识放入 `unknown_attempts`。每项只选下列一种处理方式。
@@ -271,17 +279,17 @@ v0.1.7对所有模型按实际尺寸触发补偿，不改变模型路由。尺�
 }
 ```
 
-3. 有剩余次数时沿用，前三次主模型，后三次备用。六次已用完才为显式指定项重开有限次数。旧 2.5 v2 迁移还需逐项传相同的 target_image_model，已有子任务先跟随 recovery_run_id 到末端。终态修复确认 `allow_terminal_http_retry` 不能代替风险确认。
+3. 有剩余次数时沿用，前三次主模型，后三次备用。六次已用完才为显式指定项重开有限次数。旧 T8 2.5/2.6 v2 迁移还需逐项传相同的 target_image_model，已有子任务先跟随 recovery_run_id 到末端。终态修复确认 `allow_terminal_http_retry` 不能代替风险确认。
 4. 准备只登记一次关联，不联网。并发占锁时等待，原参数和 request_id 重入取原关联。标识过期或状态改变时重新预检。获得执行授权后再对关联任务调用 `execute_run`，原任务及成功图保持不变。
 
 
-v0.1.8 遇到 `missing_image_receipt` 时，已有绘图关联却找不到回执。按 `conflict_run_id` 和 `conflict_index` 核对原任务及供应商记录。保留关联和成品，暂停该图，不能推断从未提交。
+遇到 `missing_image_receipt` 时，已有绘图关联却找不到回执。按 `conflict_run_id` 和 `conflict_index` 核对原任务及供应商记录。保留关联和成品，暂停该图，不能推断从未提交。
 
 
 v0.1.8 迁移 2.5 恢复子任务时会核对父子双向关联。改变 `max_output_tokens` 只改变下一次请求上限。原分析键与次数可核实时沿用，场景已耗尽仍须显式选择 `visual`。遇到来源断链或历史键无法验证时，保留原工作区和记录，核对原实例配置和恢复关系，禁止另开任务绕过。
 
 
-v0.1.8 请按 `preflight_run` 的逐图 `recovery_action` 操作。即使分析已耗尽，出现 `outside_analysis_recovery` 也须先检查原失败阶段，`preprocess` 应核对冻结输入。`missing_image_receipt` 表示回执缺失，须核对原绘图操作。两者都不能用重开分析恢复。
+请按 `preflight_run` 的逐图 `recovery_action` 操作。即使分析已耗尽，出现 `outside_analysis_recovery` 也须先检查原失败阶段，`preprocess` 应核对冻结输入。`missing_image_receipt` 表示回执缺失，须核对原绘图操作。两者都不能用重开分析恢复。
 
 
 旧 v1 缺检查点时，先检查整批操作键和供应商任务号。遇到 `legacy_receipt_conflict` 时，禁止把同一结果交付给不同图片。保留已有文件，核对冻结图和原供应商记录，其他独立图可继续恢复。
@@ -291,13 +299,13 @@ v0.1.8 的未决分析保护跨令牌上限、并发、分批与恢复范围生�
 
 ### 旧分析缺少原配置
 
-**v0.1.8 逐图恢复顺序**
+**逐图恢复顺序**
 
 若旧记录只保留部分成员信息，切换令牌上限后可能无法确认分析类型。保留原配置和任务号，先做离线核对。历史绑定丢失时，已记录的任务号仍可能属于其他图。即使状态为 `new`，历史中存在成功、未决或矛盾记录也应暂停。
 
 若父任务提示 `missing_image_receipt`，记录 `conflict_thread_id` 和 `conflict_index`（从 0 开始），用已知的原 `run_id` 查询。可查询不代表可以继续执行。不要把内部线程号当作 `run_id`，也不要换请求号重建任务。向维护者提供错误码和原定位，其他无冲突图片可独立处理。
 
-1. 在原工作区用原 `run_id` 调用 `get_run` 和 `preflight_run`。按 `image_id` 核对原因、原操作和 `recovery_action`。保留已成功图。旧 2.5 未提交图即使显示 `blocked`，也仅在明确提示可迁移时准备 2.6 子任务。
+1. 在原工作区用原 `run_id` 调用 `get_run` 和 `preflight_run`。按 `image_id` 核对原因、原操作和 `recovery_action`。保留已成功图。旧 T8 2.5/2.6 未提交图即使显示 `blocked`，也仅在明确提示可迁移时准备 Seedance 子任务。
 2. 迁移会保留可核实的原分析证据。切换令牌上限后先离线预检，已成功或核实的文字不重复请求。六次失败不会因换配置自动清零。只有确认要重试的失败项才列入 `retry_kinds`。未决项先核实对应 `attempt_id`，单独确认重复计费风险后才可选择重试。
 3. 即使没有成品，历史任务号仍须与操作键相符。`new` 回执带空任务号或空结果也须暂停。只沿有效 `recovery_run_id` 继续，同参数重入沿用原 `request_id`。父子关联缺失或相互矛盾时停止该图，向维护者报告原任务、图号和错误码。勿补写数据库、直接下载或换号重提。准备不会自动执行，执行前核对授权范围。
 

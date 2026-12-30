@@ -8,6 +8,19 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 REFERENCE_POLICY = "reference-creative-v1"
 
 
+ImageModel = Literal[
+    "zhenzhen-image-nb-3",
+    "zhenzhen-image-g-v2.6-flare",
+    "zhenzhen-image-nb-3-lowprice",
+    "zhenzhen-image-g-v2.6-sunburst",
+    "zhenzhen-image-g-v2.6-lowprice",
+]
+
+
+def old_provider(model: str) -> bool:
+    return model.startswith(("gpt-image-2.5-", "gpt-image-2.6-"))
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -195,7 +208,7 @@ class AnalysisRecoveryUpdate(StrictModel):
     accept_duplicate_charge: bool = False
     verified_text: TextDescription | None = None
     verified_visual: VisualDescription | None = None
-    target_image_model: Literal["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"] | None = None
+    target_image_model: ImageModel | None = None
 
     @model_validator(mode="after")
     def explicit_recovery(self):
@@ -231,10 +244,9 @@ class AnalysisRecoveryUpdate(StrictModel):
 
 
 class RunOptions(StrictModel):
-    image_model: Literal["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"] = Field(
-        default="gpt-image-2.6-flare",
-        description="Model family; the prepared canvas selects base (<=1024), -2k (<=2048), "
-        "or -4k (<=4096) automatically.",
+    image_model: ImageModel = Field(
+        default="zhenzhen-image-nb-3",
+        description="Seedance static image model. Resolution is selected per prepared canvas.",
     )
     concurrency: Annotated[int, Field(ge=1)] | None = None
     selected_image_ids: Annotated[list[str], Field(min_length=1)] | None = None

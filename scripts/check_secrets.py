@@ -14,7 +14,7 @@ PATTERNS = [
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     re.compile(r"\b(?:ghp_|github_pat_)[A-Za-z0-9_]{30,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{32,}\b"),
-    re.compile(r"^ZHENZHEN_(?:GEMINILLM|GPTIMAGEGEN)_API_KEY[ \t]*=[ \t]*\S+", re.M),
+    re.compile(r"^ZHENZHEN_(?:GEMINILLM|GPTIMAGEGEN|IMAGE)_API_KEY[ \t]*=[ \t]*\S+", re.M),
 ]
 
 

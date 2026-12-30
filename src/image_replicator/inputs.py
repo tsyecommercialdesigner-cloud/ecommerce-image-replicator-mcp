@@ -171,6 +171,7 @@ def freeze(
                     exclude={"design"} if version == 1 else set()
                 ),
             )
+            job["canvas_model"] = options.image_model
             jobs.append(job)
     manifest: dict = {
         "version": version,
