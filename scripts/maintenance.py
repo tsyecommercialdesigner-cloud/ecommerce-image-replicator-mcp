@@ -227,6 +227,7 @@ KNOWN = {
     "0.1.11": "8d63383d87fb224fcfce98e51eb7853dea9cfee2",
     "0.1.13": "2596b76605d7dc190064d36a86ef45c2e7e96127",
     "0.1.14": "23db390215679d615adb6685834c6b4dad9ace51",
+    "0.1.15": "f071500a3bdc7698e78f0dfd1680af26f163c8f6",
 }
 SUPPORTED = set(KNOWN) | {
     tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]

@@ -8,6 +8,7 @@ import ntpath
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import tomllib
 import urllib.request
 import uuid
 import zipfile
+from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
 PROJECT = "ecommerce-image-replicator-mcp"
@@ -39,19 +41,91 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def confirmation(embedded, launcher):
+def verify_signature(data, signature, modulus):
+    """Verify RSA-3072/SHA256 using Windows CNG in the isolated interpreter."""
+    import ctypes as ct
+    import struct
+
+    require(len(modulus) == len(signature) == 384)
+    api = ct.WinDLL("bcrypt.dll", winmode=0x800)
+    provider, key = ct.c_void_p(), ct.c_void_p()
+    # BCRYPT_RSAPUBLIC_BLOB, public exponent 65537.
+    blob = struct.pack("<6I", 0x31415352, 3072, 3, 384, 0, 0) + b"\x01\x00\x01" + modulus
+    algorithm = ct.c_wchar_p("SHA256")
+    require(api.BCryptOpenAlgorithmProvider(ct.byref(provider), "RSA", None, 0) == 0)
+    try:
+        require(
+            api.BCryptImportKeyPair(
+                provider, None, "RSAPUBLICBLOB", ct.byref(key), blob, len(blob), 0
+            )
+            == 0
+        )
+        try:
+            require(
+                api.BCryptVerifySignature(
+                    key,
+                    ct.byref(algorithm),
+                    hashlib.sha256(data).digest(),
+                    32,
+                    signature,
+                    len(signature),
+                    2,
+                )
+                == 0,
+                "正式发行记录签名不符，已停止。",
+            )
+        finally:
+            api.BCryptDestroyKey(key)
+    finally:
+        api.BCryptCloseAlgorithmProvider(provider, 0)
+
+
+def online_record(tag):
+    url = f"https://github.com/{REPO}/releases/download/{tag}/release-record.json"
+    try:
+        with urllib.request.urlopen(url, timeout=45) as response:
+            require(response.url.startswith("https://"))
+            raw = response.read(65537)
+        require(len(raw) <= 65536)
+        envelope = json.loads(raw)
+        pins = envelope["record"]
+        data = json.dumps(pins, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        modulus = read(HERE / "verification.json")["modulus"]
+        verify_signature(data, bytes.fromhex(envelope["signature"]), bytes.fromhex(modulus))
+        require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", pins["published"]))
+        require(
+            all(
+                type(pins["publication"][k]) is int and pins["publication"][k] > 0
+                for k in ("run_id", "attempt")
+            )
+        )
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ValueError("无法取得或验证正式发行记录，请核对网络和固定版本，已停止。") from exc
+    return pins, data
+
+
+def confirmation(embedded, launcher, mode="offline"):
     if "published" in embedded:
         return HERE / "release.json", embedded
     tag = embedded["tag"]
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag))
-    if launcher.name == "Maintenance.exe":
-        path = checked(launcher.parent / "release.json")
+    online = (
+        mode == "online"
+        and launcher.name != "Maintenance.exe"
+        and version_tuple(tag[1:]) >= (0, 1, 16)
+    )
+    if online:
+        pins, data = online_record(tag)
+        path = HERE / "verified.json"
     else:
-        path = checked(
-            Path(os.environ["LOCALAPPDATA"]) / PROJECT / "releases" / tag / "release.json"
-        )
-    require(path.is_file(), "请联系维护者，先通过独立渠道配置此版本的正式发行记录。")
-    pins = read(path)
+        if launcher.name == "Maintenance.exe":
+            path = checked(launcher.parent / "release.json")
+        else:
+            path = checked(
+                Path(os.environ["LOCALAPPDATA"]) / PROJECT / "releases" / tag / "release.json"
+            )
+        require(path.is_file(), "请联系维护者，先通过独立渠道配置此版本的正式发行记录。")
+        pins = read(path)
     require(all(pins[k] == value for k, value in embedded.items()))
     require(pins["format"] == 3 and pins["published"] and pins["publication"])
     require(
@@ -62,6 +136,8 @@ def confirmation(embedded, launcher):
             sha256=digest(checked(launcher)),
         )
     )
+    if online:
+        path.write_bytes(data)
     return path, pins
 
 
@@ -72,15 +148,15 @@ def inputs():
     for name in ("launcher", "runtime-archive", "maintenance-archive"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
-    args.confirmation, pins = confirmation(read(HERE / "release.json"), args.launcher)
     runtime = read(HERE / "runtime.json")
-    require(pins["repository"] == REPO and pins["platform"] == "windows-x86_64")
-    require(pins["published"] and pins["tag"] == "v" + args.entry_version)
     require(args.runtime_archive.name == runtime["name"])
     require(digest(args.runtime_archive) == runtime["sha256"])
     with zipfile.ZipFile(args.maintenance_archive) as z:
         for name in z.namelist():
             require(z.read(name) == (HERE / name).read_bytes())
+    args.confirmation, pins = confirmation(read(HERE / "release.json"), args.launcher, args.mode)
+    require(pins["repository"] == REPO and pins["platform"] == "windows-x86_64")
+    require(pins["published"] and pins["tag"] == "v" + args.entry_version)
     return args, pins
 
 
@@ -393,6 +469,13 @@ def receipt(options, pins, result, home, operation):
     )
 
 
+def previous_record(commit):
+    for path in HERE.glob("previous-*.json"):
+        if read(path)["target"] == commit:
+            return path
+    raise ValueError("未找到匹配原版的可信记录，请保留原安装并联系维护者。")
+
+
 def run_core(
     args,
     pins,
@@ -447,18 +530,14 @@ def run_core(
         UV_CACHE_DIR=str(home / "cache"),
     )
     marker = project / ".eir-install.json"
+    prior = None
     if action != "rollback" and marker.is_file() and read(marker)["commit"] != pins["target"]:
-        prior = HERE / "previous.json"
-        require(
-            prior.is_file() and read(prior)["target"] == read(marker)["commit"],
-            "请使用匹配原版的维护入口，或联系维护者补齐可信原版记录。",
-        )
+        prior = previous_record(read(marker)["commit"])
+    elif record and (old := read(record)["old"]) and old != pins:
+        prior = previous_record(old["target"])
+        require(read(prior) == old)
+    if prior:
         env["REPLICATOR_PREVIOUS"] = str(prior)
-    if record and read(record)["old"]:
-        prior = HERE / "previous.json"
-        if read(record)["old"] != pins:
-            require(prior.is_file() and read(prior) == read(record)["old"])
-            env["REPLICATOR_PREVIOUS"] = str(prior)
     if not write or args.mode == "offline":
         env["UV_OFFLINE"] = "1"
         if write:
@@ -520,13 +599,70 @@ def ask_paths(label):
     return values
 
 
+def suggested_workspaces(project):
+    """Read hints only. The core verifies the full scope again before backup."""
+    db = checked(project / ".replicator/task-registry.sqlite")
+    if not db.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
+            rows = con.execute("SELECT value FROM records WHERE kind='binding'")
+            roots = {checked(Path(json.loads(row[0])["workspace"])) for row in rows}
+            require(all(root.is_dir() for root in roots))
+            return sorted(map(str, roots))
+    except (ValueError, KeyError, TypeError, sqlite3.Error, OSError):
+        print("无法完整识别工作区，请核对后手动输入。")
+        return []
+
+
+def configure_key(project: Path, *, first: bool) -> int:
+    """Keep all credential input in the verified instance's interactive console."""
+    try:
+        python = checked(project / ".venv/Scripts/python.exe")
+        code = subprocess.run(
+            [
+                python,
+                "-I",
+                "-B",
+                "-m",
+                "image_replicator.key_setup",
+                "install" if first else "manage",
+            ],
+            cwd=project,
+        ).returncode
+    except KeyboardInterrupt:
+        print("密钥配置中断，写入状态未确认。请在 Maintenance.exe 中重新核对。")
+        return 3
+    except (OSError, ValueError):
+        code = 1
+    if code and code != 3:
+        print("已跳过配置。" if code == 2 else "密钥配置未通过。")
+        print("可稍后在 Maintenance.exe 中配置。未配置时仍可只读查询。")
+    return code
+
+
 def choose(args, pins):
     default = Path(os.environ["LOCALAPPDATA"]) / "Programs" / PROJECT
     if args.launcher.name == "Maintenance.exe":
         project = checked(Path((args.launcher.parent / "instance.txt").read_text("utf8")))
         require(location(project, pins["tag"]) == args.launcher.parent)
     else:
-        raw = input(f"确认安装位置，已有实例请输入原目录，回车使用 {default} > ").strip().strip('"')
+        common = Path("D:/MCP") / PROJECT
+        found = [
+            p
+            for p in (default, common)
+            if (p / ".eir-install.json").is_file()
+            or ((p / ".git").is_dir() and (p / "pyproject.toml").is_file())
+        ]
+        if len(found) == 1:
+            default = found[0]
+        if len(found) > 1:
+            print("检测到多个实例，请输入原安装目录。", *found, sep="\n")
+            raw = input("完整路径，回车取消 > ").strip().strip('"')
+            if not raw:
+                return None
+        else:
+            raw = input(f"输入安装目录（升级请选原目录），回车使用 {default} > ").strip().strip('"')
         project = checked(Path(raw) if raw else default)
     home = location(project, pins["tag"])
     label, actions, records = inspect(project, home, pins)
@@ -534,6 +670,10 @@ def choose(args, pins):
     if not actions:
         print("没有可用的变更操作，请从原版维护入口执行检查，归属不明时联系维护者。")
         return None
+    if args.launcher.name == "Maintenance.exe" and "verify" in actions:
+        marker = project / ".eir-install.json"
+        if marker.is_file() and read(marker)["commit"] == pins["target"]:
+            actions["key"] = "配置或更换 API Key"
     print("维护入口", home / "Maintenance.exe")
     for index, title in enumerate(actions.values(), 1):
         print(index, title)
@@ -542,6 +682,20 @@ def choose(args, pins):
         return None
     require(selected in map(str, range(1, len(actions) + 1)), "未识别所选操作。")
     action = list(actions)[int(selected) - 1]
+    if action == "key":
+        print("正在离线检查当前实例。只有明确确认后才会写入密钥。")
+        result = run_core(args, pins, project, "verify")
+        if result["status"] != "succeeded":
+            return result
+        require(result["actual_version"] == pins["tag"][1:], "请使用当前版本的维护入口。")
+        code = configure_key(project, first=False)
+        if code == 2:
+            result["next_action"] = "已取消密钥配置，原配置保持不变。"
+            return result
+        require(code != 3, "API Key 写入状态未确认，请重新核对本实例的配置。")
+        require(code == 0, "API Key 尚未确认，请保留现有配置。")
+        result["next_action"] = "本地配置已核对。请重新连接对应的 MCP。"
+        return result
     options = {}
     if action in ("recover", "rollback"):
         for n, path in enumerate(records, 1):
@@ -554,9 +708,16 @@ def choose(args, pins):
         action = "rollback"
         options["record"] = path
     if action in ("upgrade", "uninstall"):
-        options["workspaces"] = ask_paths("全部工作区")
+        hints = suggested_workspaces(project)
+        if hints:
+            print("已识别的工作区", *hints, sep="\n")
+        extra = ask_paths("补充工作区，已完整则直接回车，" if hints else "全部工作区")
+        options["workspaces"] = list(dict.fromkeys(hints + extra))
         options["states"] = ask_paths("自定义状态根")
     if action == "upgrade":
+        print("本次备份目录", home / "backups")
+        print("工作区", *options["workspaces"], sep="\n")
+        print("自定义状态根", *options["states"], sep="\n")
         if not options["workspaces"]:
             require(input("确认没有任何工作区请输入 NONE > ") == "NONE", "未确认数据范围。")
             options["empty"] = True
@@ -568,7 +729,11 @@ def choose(args, pins):
     title = "备份并覆盖升级" if options.get("overwrite") else actions.get(action, "按所选记录回滚")
     if input(f"确认执行「{title}」请输入 YES，其他输入取消 > ") != "YES":
         return None
-    return run_core(args, pins, project, action, **options)
+    result = run_core(args, pins, project, action, **options)
+    if action == "install" and result["status"] == "succeeded":
+        print("安装已通过。现在检查本机 API Key。")
+        configure_key(project, first=True)
+    return result
 
 
 def main():
@@ -581,7 +746,7 @@ def main():
             print("已取消，未执行维护。")
             return 1
         print(
-            result["stage"],
+            "安装检查" if result["action"] == "verify" else result["stage"],
             "已通过" if result["status"] == "succeeded" else "未通过",
             result["actual_version"] or "",
             result.get("error_code", ""),
@@ -605,7 +770,9 @@ def main():
             print(str(exc))
         print("维护未通过，请保持停服，核实材料、目录和原记录，必要时联系维护者。")
     finally:
-        if sys.stdin.isatty() and "args" in locals():
+        if sys.stdin.isatty() and (
+            "args" in locals() or "--mode" in sys.argv and "online" in sys.argv
+        ):
             input("回车退出。")
     return 1
 

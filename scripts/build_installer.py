@@ -82,15 +82,21 @@ def build(compiler, runtime, pins, files, output, previous=None, *, target=None)
         )
         vr.verify_local(tag, record["target"], pins, files)
     content = {"release.json": record, "runtime.json": dict(name=RUNTIME, sha256=SHA)}
-    if previous:
-        prior = json.loads(previous.read_bytes())
+    if target and vr.signed_record_required(tag):
+        modulus = os.environ.get("EIR_RELEASE_MODULUS", "")
+        vr.require(vr.public_key(tag, vr.local(files)) == vr.signing_modulus(modulus))
+        content["verification.json"] = {"modulus": modulus}
+    for source in previous if isinstance(previous, tuple) else (previous,):
+        if source is None:
+            continue
+        prior = json.loads(source.read_bytes())
         vr.require(prior["published"] and prior["repository"] == vr.REPO)
         vr.require(prior["platform"] == record["platform"] and prior["format"] == 3)
         vr.require(vr.evidence_format(prior["tag"], prior["target"]) == 3)
         vr.require(
             tuple(map(int, prior["tag"][1:].split("."))) < tuple(map(int, version.split(".")))
         )
-        content["previous.json"] = prior
+        content["previous-" + prior["tag"] + ".json"] = prior
     output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=output) as work:
         payload = Path(work) / "maintenance.zip"
@@ -131,7 +137,7 @@ def ci(stage, compiler, runtime, output):
             None,
             ROOT / "dist",
             output,
-            SOURCE / "v0.1.14.json",
+            (SOURCE / "v0.1.14.json", SOURCE / "v0.1.15.json"),
             target=os.environ["TARGET"],
         )
         return
@@ -141,6 +147,11 @@ def ci(stage, compiler, runtime, output):
         prefix = vr.PACKAGE.replace("-", "_") + "-" + tag[1:]
         for name in (prefix + ".tar.gz", prefix + "-py3-none-any.whl", vr.windows_name(tag)):
             (files / name).write_bytes(b"probe")
+        if vr.signed_record_required(tag):
+            # The probe has no usable signing identity or release artifacts.
+            os.environ["EIR_RELEASE_MODULUS"] = "f" * 768
+            with zipfile.ZipFile(files / vr.windows_name(tag), "w") as z:
+                z.writestr("release-key.txt", os.environ["EIR_RELEASE_MODULUS"])
         exe = build(compiler, runtime, None, files, output, target="1" * 40)
         shutil.copyfile(runtime, output / runtime.name)
         env = dict(os.environ, LOCALAPPDATA=str(files))
