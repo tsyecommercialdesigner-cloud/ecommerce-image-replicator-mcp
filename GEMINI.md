@@ -10,7 +10,9 @@
 
 默认长期保留 `dev` 和 `main`。按[分支清理规则](openspec/specs/git-collaboration/guide.md#已合并功能分支自动清理机制)分别核验本地和远端的工作、依赖及授权。仅合并不含删除，明确预授权范围内无需再问。仅暂停有疑点的对象，复扫并报告。历史批量清理先确认清单和试恢复。
 
-涉及 Windows 安装器或维护路径时先读[Windows 安装维护主规范](openspec/specs/windows-installer/spec.md)，按 AGENTS.md 选读本地附件与 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md)，核实服务器配置来源、维护等级和匹配的操作回执。独立验证 MCP 发现，随附技能另验。按 AGENTS.md 的发行信任要求核实实际 Host 和普通账号的执行路径。本地自助安装默认双击 EXE，核对状态对应的操作、拒绝提示及删除下载件后的离线恢复。内部默认验证独立工作站，不能假设已集中下发工具或证书。终端可用不能代替 Host 实测。遇阻保留脱敏提示并停止，不自行放宽安全策略。采用[公共安装模板](openspec/specs/windows-installer/inno-setup/README.md)时，构建端锁定正式基线 Inno Setup 7.1.1 x64，引用同版 `setup.iss`。不得发布示例或以入口安装成功代替业务复验。
+本地 stdio 服务按[稳定入口约定](openspec/specs/engineering-practices/guide.md#本地服务稳定运行入口)接入。uv 管理受管 Python 环境，Host 优先直接启动服务。升级与故障恢复按等级交给维护流程，L3 使用独立工具。常规升级、回滚沿用原 Host 配置并复验，旧入口迁移先获授权。
+
+涉及 Windows 安装器或维护路径时先读[Windows 安装维护主规范](openspec/specs/windows-installer/spec.md)，按 AGENTS.md 选读本地附件与 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md)，核实服务器配置来源、维护等级和匹配的操作回执。独立验证 MCP 发现，随附技能另验。按 AGENTS.md 的发行信任要求核实实际 Host 和普通账号的执行路径。本地自助安装默认双击 EXE，核对状态对应的操作、拒绝提示及删除下载件后的离线恢复。内部默认验证独立工作站，不能假设已集中下发工具或证书。终端可用不能代替 Host 实测。遇阻保留脱敏提示并停止，不自行放宽安全策略。采用[公共安装模板](openspec/specs/windows-installer/inno-setup/README.md)时，构建端锁定正式基线 Inno Setup 7.1.1 x64，引用同版 `setup.iss`。Python 独立工具优先按[直接引导](openspec/specs/windows-installer/inno-setup/README.md#python-直接引导)接入，核实私有运行包、离线材料及应用外恢复入口。已有 EXE 可沿用。不得发布示例或以入口安装成功代替业务复验。
 
 核对项目根的 [writing-guards](.agents/hooks.json)。CLI 用 `/hooks` 查看注册，App 在本地受信工作区单独验证。`write_file`、`edit_file` 以 `PostToolUse` 写后复核为主，不依赖 `PreToolUse` 辅助提示送达。未读完当前两份规范时立即补读，主动纠正授权范围内的明确问题并显式复验。合规不重写，无进展时停下并报告。
 

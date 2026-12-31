@@ -48,7 +48,7 @@ Agent 接到首次初始化任务后，在 `feature/project-setup` 适配业务�
 
 ### 核对第七项规范 windows-installer
 
-模板在 `openspec/specs/windows-installer/` 内置[主规范](openspec/specs/windows-installer/spec.md)、[接入指南](openspec/specs/windows-installer/guide.md)、[ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md)、[服务器示例](openspec/specs/windows-installer/installer.example.toml)、[技能示例](openspec/specs/windows-installer/installer.agent-skills.example.toml)、[JSON Schema](openspec/specs/windows-installer/installer.schema.json)、[适配接口](openspec/specs/windows-installer/ADAPTER_CONTRACT.md)及[验收矩阵](openspec/specs/windows-installer/ACCEPTANCE.md)。另含 [Inno Setup 接入说明](openspec/specs/windows-installer/inno-setup/README.md)、[公共脚本](openspec/specs/windows-installer/inno-setup/setup.iss)和[可编译示例](openspec/specs/windows-installer/inno-setup/project.example.iss)。核对十一份文件均来自同一模板版本。保留项目自己的 `installer/project.iss`。无需访问规范维护仓库。
+模板在 `openspec/specs/windows-installer/` 内置[主规范](openspec/specs/windows-installer/spec.md)、[接入指南](openspec/specs/windows-installer/guide.md)、[ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md)、[服务器示例](openspec/specs/windows-installer/installer.example.toml)、[技能示例](openspec/specs/windows-installer/installer.agent-skills.example.toml)、[JSON Schema](openspec/specs/windows-installer/installer.schema.json)、[适配接口](openspec/specs/windows-installer/ADAPTER_CONTRACT.md)及[验收矩阵](openspec/specs/windows-installer/ACCEPTANCE.md)。另含 [Inno Setup 接入说明](openspec/specs/windows-installer/inno-setup/README.md)、[公共脚本](openspec/specs/windows-installer/inno-setup/setup.iss)、[Python 引导包含文件](openspec/specs/windows-installer/inno-setup/python-direct.iss)和[可编译示例](openspec/specs/windows-installer/inno-setup/project.example.iss)。核对上述文件均来自同一模板版本。保留项目自己的 `installer/project.iss`。无需访问规范维护仓库。
 
 在项目根使用 OpenSpec 2.0 核对规范发现与格式。原始模板有七项规范，已有项目可包含其他业务规范。
 
@@ -59,6 +59,8 @@ openspec validate windows-installer --type spec --strict
 ```
 
 先按工程规范判断部署方式和维护等级。无 Windows 安装器需求时无需创建 `installer/` 或安装编译器。涉及安装器时先读主规范，按需阅读同目录附件。采用通用配置且项目尚无配置时，才将服务器示例（1.1 的 `project.type = "mcp-server"`，保留维护等级）另存为 `installer/installer.toml`，替换占位值并按指南执行本地 Schema 校验和语义复核。OpenSpec 命令不会代验 TOML 或证明 EXE 可用。旧项目按[同步指南](TEMPLATE_SYNC.md#3-按文件归属选择性合并)接入。
+
+Python 服务器需要独立维护时，优先按[直接引导说明](openspec/specs/windows-installer/inno-setup/README.md#python-直接引导)在项目脚本选择 `PythonDirect`。先核实获准运行包及其来源、维护 ZIP、项目适配和长期恢复入口。已有可用 EXE 可直接沿用，未定义该宏时维持原模式。
 
 仅选用 Inno Setup 时，构建端锁定 **Inno Setup 7.1.1 x64** 正式基线，按 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md#正式基线的验收依据)核实官方发行件及实际编译器。可直接复用公共验收记录，无需重复试编译最小示例。接入时验证项目自己的构建与适配，按[长期版本维护策略](openspec/specs/windows-installer/ADR-002-windows-installer.md#长期版本维护策略)评估已有版本差异，禁止自动替换工具链。
 

@@ -128,6 +128,18 @@
 - **WHEN** 维护者向普通成员提供安装、更新或恢复入口
 - **THEN** 由工具或获授权的维护者核验可信来源、实际版本、权限、运行条件和恢复材料。保护本地修改、用户数据和在途任务。各级均须独立于损坏的现用安装安全恢复或明确停止，复验程序、依赖、协议和数据后才可恢复使用。
 
+### Requirement: 本地服务稳定启动与维护分工
+
+本地 stdio 服务 SHALL 为每个实例提供[稳定运行入口](guide.md#本地服务稳定运行入口)，日常优先由 Host 直接启动已准备的服务。Python 受管环境由 uv 管理解释器与锁定依赖。升级与故障恢复按维护等级执行，L3 及已提供独立工具的项目由独立工具承担，不在服务启动时执行维护。
+
+#### Scenario: 常规升级或回滚
+- **WHEN** 同一实例在支持范围内升级或回到升级前实际版本
+- **THEN** 保持 Host 注册标识、启动命令、参数及所需工作目录不变。使用原配置重新连接，核对实际加载版本和协议发现。入口指向不明、环境损坏或验证失败时停止启用，交给维护流程处理。
+
+#### Scenario: 旧入口确需迁移
+- **WHEN** 旧版绑定具体版本目录或安装位置变更，无法继续沿用原配置
+- **THEN** 先说明影响并获授权，备份后只迁移对应实例，保留其他配置并验证可恢复性。不得把逐版改写 Host 配置作为日常升级步骤。
+
 ### Requirement: Windows 单文件安装与独立维护程序交付规范
 
 面向普通成员的 Windows 本地 MCP Server SHALL 默认提供[双击启动的单个 EXE](guide.md#windows-单文件安装与独立维护程序交付规范)。按实际状态提供可用操作和结果，安装与维护无需成员输入命令、执行下载脚本、手动取得发行清单、填写摘要或准备开发工具。单文件约束成员的启动入口，应用材料、独立维护能力及离线支持按实际交付方式分别验收。
@@ -146,7 +158,7 @@
 
 ### Requirement: ADR-002 Windows 安装维护接入
 
-MCP Server 初始化模板 SHALL 完整内置跨项目的 [windows-installer 主规范](../windows-installer/spec.md)及其十份配套材料，含[Inno Setup 模板](../windows-installer/inno-setup/README.md)，按[接入约定](guide.md#adr-002-windows-安装维护接入)在本地使用。沿用 ADR-001、[ADR-002](../windows-installer/ADR-002-windows-installer.md)与 L1、L2、L3 维护策略。
+MCP Server 初始化模板 SHALL 完整内置跨项目的 [windows-installer 主规范](../windows-installer/spec.md)及其全部配套材料，含[Inno Setup 模板](../windows-installer/inno-setup/README.md)，按[接入约定](guide.md#adr-002-windows-安装维护接入)在本地使用。沿用 ADR-001、[ADR-002](../windows-installer/ADR-002-windows-installer.md)与 L1、L2、L3 维护策略。
 
 #### Scenario: 从模板创建项目
 - **WHEN** 项目单独使用完整初始化模板
@@ -155,6 +167,10 @@ MCP Server 初始化模板 SHALL 完整内置跨项目的 [windows-installer 主
 #### Scenario: 复用 Windows 安装入口基线
 - **WHEN** 项目为 Windows x64 选用 Inno Setup 公共入口
 - **THEN** 构建端精确锁定 Inno Setup 7.1.1 x64 正式基线，按 [ADR-002](../windows-installer/ADR-002-windows-installer.md#长期版本维护策略)复用公共证据并按风险复验变化。仍须核实目标工作站、相应维护等级的升级与恢复、MCP 协议发现及随附技能。
+
+#### Scenario: 选择 Python 独立维护工具入口
+- **WHEN** Python MCP Server 需要 Windows 本地独立维护能力
+- **THEN** 优先采用 [Inno Setup 原生引导与 Python 直接接入](../windows-installer/inno-setup/README.md#python-直接引导)，实际使用的独立工具须在变更前备齐私有解释器、锁定依赖和应用外恢复入口。已有 EXE 或有明确兼容、安全、许可需求时可沿用经验证的其他实现。不强制另建 Go 引导或使用 Python 封装器，不改变维护等级。
 
 #### Scenario: 接入或变更 Windows 安装维护能力
 - **WHEN** 设计、开发、评审或验收 Windows 安装与维护路径

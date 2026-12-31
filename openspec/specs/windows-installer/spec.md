@@ -52,13 +52,21 @@ Agent Skills 与 MCP Server 共用 Windows 安装维护契约 1.1。两类模板
 
 ### Requirement: 复用受控的 Windows 安装入口
 
-采用 [Inno Setup 模板](inno-setup/README.md)的项目 SHALL 引用同版 [setup.iss](inno-setup/setup.iss)，将项目入口、配置、资源与维护实现保留在公共规范之外。公共脚本管理当前用户的入口文件与卸载注册，业务操作沿用[适配接口](ADAPTER_CONTRACT.md)。
+采用 [Inno Setup 模板](inno-setup/README.md)的项目 SHALL 引用同版 [setup.iss](inno-setup/setup.iss)，将项目入口、配置、资源与维护实现保留在公共规范之外。已构建 EXE 模式管理当前用户的入口文件与卸载注册。Python 直接引导模式只在临时目录启动项目维护工具。两者的业务操作沿用[适配接口](ADAPTER_CONTRACT.md)。
+
+#### Scenario: 原生引导 Python MCP Server
+- **WHEN** Windows x64 项目选用 Python 独立维护工具
+- **THEN** 优先采用 [Python 直接引导](inno-setup/README.md#python-直接引导)。只展开构建前已审查、身份与内容均已锁定的运行时和维护包，从独立临时目录按绝对路径启动私有解释器。来源策略、归档安全或许可无法满足时停止该路径，可保留已验证的 EXE 接入。独立技能不启用该模式。
+
+#### Scenario: 本地材料或维护交接失败
+- **WHEN** 离线缺件、核验失败、子进程异常或业务结果无法确认
+- **THEN** 不联网补件、不借用全局解释器、不自动重试业务写入。项目按现场记录保护原版及新增数据，不能把临时解包目录当作恢复入口。
 
 #### Scenario: 首次编译或接入项目
 - **WHEN** 试编译[最小示例](inno-setup/project.example.iss)或制作项目安装程序
 - **THEN** 示例仅用于隔离验证，禁止作为正式发行物。项目构建核实类型、稳定标识、版本、平台、权限和已授权材料，固定输入并检查实际产物。拒绝占位值、未经核实的脚本和无法确认归属的目标。不得从配置直接执行命令。
 
-#### Scenario: 安装或移除维护入口
+#### Scenario: 安装或移除已构建的 EXE 维护入口
 - **WHEN** 向导完成、操作受阻或成员要求卸载
 - **THEN** 明示入口状态和下一步。不得将文件落盘、卸载注册或进程退出当作业务验收。冲突时保留现场，更新和恢复交给项目维护逻辑。卸载前确认入口不再承担恢复职责，保留受保护内容。
 
