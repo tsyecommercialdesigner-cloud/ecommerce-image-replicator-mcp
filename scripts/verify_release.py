@@ -107,6 +107,46 @@ def installer_required(tag):
     return tuple(map(int, tag[1:].split("."))) > (0, 1, 14)
 
 
+SIGNED_RECORD = "release-record.json"
+
+
+def signed_record_required(tag):
+    return tuple(map(int, tag[1:].split("."))) >= (0, 1, 16)
+
+
+def signing_modulus(raw):
+    require(re.fullmatch("[89a-f][0-9a-f]{767}", raw))
+    return int(raw, 16)
+
+
+def public_key(tag, files):
+    with zipfile.ZipFile(io.BytesIO(files[windows_name(tag)])) as z:
+        return signing_modulus(z.read("release-key.txt").decode("ascii"))
+
+
+def sealed_record(info, published, files, key):
+    """Only the release writer signs. Public replay needs no private material."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    record = member_record(info, published, bootstrap_hash(files), managed(files))
+    signature = key.sign(canonical(record), padding.PKCS1v15(), hashes.SHA256())
+    return canonical(dict(record=record, signature=signature.hex()))
+
+
+def verify_seal(raw, info, published, files):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    envelope = json.loads(raw)
+    record = member_record(info, published, bootstrap_hash(files), managed(files))
+    require(raw == canonical(dict(record=record, signature=envelope["signature"])))
+    key = rsa.RSAPublicNumbers(65537, public_key(info["tag"], files)).public_key()
+    key.verify(
+        bytes.fromhex(envelope["signature"]), canonical(record), padding.PKCS1v15(), hashes.SHA256()
+    )
+
+
 def installer_name(tag):
     return f"{PACKAGE}-{tag[1:]}-win-x64.exe"
 
@@ -652,7 +692,7 @@ def local_evidence(tag, sha, files, raw, *, trusted_entry=None):
     return info
 
 
-def verify_assets(record, tag, sha, draft=False, *, writer=None):
+def verify_assets(record, tag, sha, draft=False, *, writer=None, before_seal=False):
     identity(tag, sha)
     require(
         record["tag_name"] == tag and record["draft"] is draft and record["prerelease"] is False
@@ -671,6 +711,9 @@ def verify_assets(record, tag, sha, draft=False, *, writer=None):
             and asset["digest"] == "sha256:" + digest(data)
         )
         files[name] = data
+    seal = None
+    if signed_record_required(tag) and not draft and not before_seal:
+        seal = files.pop(SIGNED_RECORD)
     raw = files.pop(EVIDENCE)
     info = local_evidence(tag, sha, files, raw)
     kind = info["format"]
@@ -689,6 +732,8 @@ def verify_assets(record, tag, sha, draft=False, *, writer=None):
         writer=writer,
     )
     require(canonical(expected) == canonical(info))
+    if seal is not None:
+        verify_seal(seal, info, record["published_at"], files)
     return info, files
 
 

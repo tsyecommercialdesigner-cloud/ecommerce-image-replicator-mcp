@@ -16,11 +16,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PREVIOUS = "v0.1.14"
+PREVIOUS = "v0.1.15"
+OLDER = "v0.1.14"
 CROSS = "package-" + PREVIOUS
 WINDOWS_BASELINES = (
     PREVIOUS,
     CROSS,
+    OLDER,
+    "package-" + OLDER,
     "v0.1.13",
     "v0.1.12",
     "v0.1.7",
@@ -31,7 +34,8 @@ WINDOWS_BASELINES = (
     "package",
 )
 TARGETS = {
-    PREVIOUS: "23db390215679d615adb6685834c6b4dad9ace51",
+    PREVIOUS: "f071500a3bdc7698e78f0dfd1680af26f163c8f6",
+    OLDER: "23db390215679d615adb6685834c6b4dad9ace51",
     "v0.1.13": "2596b76605d7dc190064d36a86ef45c2e7e96127",
     "v0.1.12": "aeaf8605df10fcab3120b237ee423f59934116bd",
     "v0.1.11": "8d63383d87fb224fcfce98e51eb7853dea9cfee2",
@@ -153,17 +157,17 @@ def offline_entry(run, command, env, report, mode, op):
             report["proxy_attempts"][key] += counts[key]
 
 
-def previous_materials(folder, target, local=None):
+def previous_materials(folder, target, local=None, baseline=PREVIOUS):
     vr = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
     assert vr["installer_required"](target)
-    pins = ROOT / "installer" / f"{PREVIOUS}.json"
+    pins = ROOT / "installer" / f"{baseline}.json"
     data = json.loads(pins.read_bytes())
     folder.mkdir()
     for item in [*data["packages"], dict(name=vr["EVIDENCE"], sha256=data["evidence_sha256"])]:
         name = item["name"]
         assert Path(name).name == name
         dest = folder / name
-        url = f"https://github.com/{vr['REPO']}/releases/download/{PREVIOUS}/{name}"
+        url = f"https://github.com/{vr['REPO']}/releases/download/{baseline}/{name}"
         if local:
             shutil.copyfile(local / name, dest)
         else:
@@ -172,7 +176,7 @@ def previous_materials(folder, target, local=None):
                 check=True,
             )
         assert vr["digest"](dest.read_bytes()) == item["sha256"]
-    vr["verify_local"](PREVIOUS, TARGETS[PREVIOUS], pins, folder)
+    vr["verify_local"](baseline, TARGETS[baseline], pins, folder)
     return pins
 
 
@@ -185,18 +189,18 @@ def windows_matrix(args, temporary, env, run, report):
     pins = temporary / "pins.json"
     tools = temporary / "tools"
     tag = candidate_materials(dist, pins, args.candidate)
-    cross = args.baseline == CROSS
+    cross = args.baseline.startswith("package-")
+    baseline = args.baseline.removeprefix("package-")
     package = cross or args.baseline == "package"
     if cross:
         old = temporary / "old"
-        previous = previous_materials(old, tag, args.previous_files)
+        previous = previous_materials(old, tag, args.previous_files, baseline)
         entry_exe = next(dist.glob("*.exe"))
         runtime = next((ROOT / ".cache/installer-input").glob("python-*-embed-amd64.zip"))
         shutil.copyfile(runtime, temporary / runtime.name)
         env["LOCALAPPDATA"] = str(temporary / "user")
         trusted = Path(env["LOCALAPPDATA"]) / "ecommerce-image-replicator-mcp/releases" / tag
-        trusted.mkdir(parents=True)
-        shutil.copyfile(pins, trusted / "release.json")
+        assert not trusted.exists()
     env.update(GIT_TERMINAL_PROMPT="0", UV_PYTHON_DOWNLOADS="never")
     for key in list(env):
         if key.startswith(("GH_", "GITHUB_")):
@@ -260,9 +264,9 @@ def windows_matrix(args, temporary, env, run, report):
 
         target = ["-Tag", tag, "-ExpectedCommit", args.candidate]
         if cross:
-            entry("install", "-Tag", PREVIOUS, "-ExpectedCommit", TARGETS[PREVIOUS])
+            entry("install", "-Tag", baseline, "-ExpectedCommit", TARGETS[baseline])
             original = (app / ".eir-install.json").read_bytes()
-            assert json.loads(original)["commit"] == TARGETS[PREVIOUS]
+            assert json.loads(original)["commit"] == TARGETS[baseline]
         elif package:
             entry("install", *target)
         else:
@@ -299,32 +303,55 @@ def windows_matrix(args, temporary, env, run, report):
             (app / "LICENSE").unlink()
         saved = snapshot([config, workspace])
         if cross:
-            launcher = temporary / entry_exe.name
-            shutil.copyfile(entry_exe, launcher)
+            online = baseline == PREVIOUS and mode == "default"
             driver = [sys.executable, ROOT / "tests/fixtures/installer_console.py"]
-            offline_entry(
-                run,
-                [
+            if online:
+                launcher = case / "download" / entry_exe.name
+                launcher.parent.mkdir()
+                assert not trusted.exists()
+                command = [
+                    sys.executable,
+                    ROOT / "tests/fixtures/online_installer.py",
+                    launcher,
+                    dist,
+                    runtime,
+                    args.candidate,
+                    temporary / "cache",
+                ]
+            else:
+                launcher = temporary / entry_exe.name
+                trusted.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(pins, trusted / "release.json")
+                command = [
                     *driver,
                     launcher,
                     app,
                     "1",
-                    workspace,
                     "",
                     "",
                     "OVERWRITE" if mode == "overwrite" else "",
                     "YES",
-                ],
-                env,
-                report,
-                mode,
-                "upgrade",
-            )
+                ]
+            shutil.copyfile(entry_exe, launcher)
+            offline_entry(run, command, env, report, mode, "upgrade")
+            if online:
+                assert not trusted.exists()
+                report["online_fixture"] = "signed simulated responses, cached dependencies"
             launcher.unlink()
             (home,) = case.glob(".eir-*/" + tag)
+            if online:
+                offline_entry(
+                    run,
+                    [*driver, home / "Maintenance.exe", "1", "YES"],
+                    env,
+                    report,
+                    mode,
+                    "verify",
+                )
             (record,) = (home / "backups").glob("replicator-*/record.json")
             state = json.loads(record.read_bytes())
-            assert state["source"] == TARGETS[PREVIOUS] and state["stage"] == "complete"
+            assert state["source"] == TARGETS[baseline] and state["stage"] == "complete"
+            assert list(map(Path, state["workspaces"])) == [workspace]
             assert json.loads((app / ".eir-install.json").read_bytes())["version"] == tag[1:]
             result = state
         else:
@@ -387,9 +414,11 @@ def windows_matrix(args, temporary, env, run, report):
     required = {"diagnose", "upgrade", "rollback"}
     if package:
         required.update({"install", "uninstall"})
-    assert set(report["observations"]) == {
-        f"{mode}/{op}" for mode in ("default", "overwrite") for op in required
-    }
+    expected = {f"{mode}/{op}" for mode in ("default", "overwrite") for op in required}
+    if args.baseline == CROSS:
+        assert report["online_fixture"]
+        expected.add("default/verify")
+    assert set(report["observations"]) == expected
     assert not any(counts.values())
     report.update(status="passed", candidate=args.candidate, rest_attempts=0, graphql_attempts=0)
 
@@ -397,7 +426,9 @@ def windows_matrix(args, temporary, env, run, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", help="Git ref to verify against --baseline, then roll back")
-    parser.add_argument("--baseline", choices=[*TARGETS, "package", CROSS], default="v0.1.2")
+    parser.add_argument(
+        "--baseline", choices=[*TARGETS, "package", CROSS, "package-" + OLDER], default="v0.1.2"
+    )
     parser.add_argument("--dist", type=Path)
     parser.add_argument("--previous-files", type=Path)
     args = parser.parse_args()
@@ -469,7 +500,7 @@ def main():
         install, workspace = temporary / "installation", temporary / "workspace"
         workspace.mkdir()
         if (
-            args.baseline in ("package", CROSS)
+            args.baseline in ("package", CROSS, "package-" + OLDER)
             or args.candidate
             and args.baseline in WINDOWS_BASELINES
         ):

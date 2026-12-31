@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 import shutil
 import subprocess
 import tarfile
@@ -95,6 +96,10 @@ def assemble(root, dist, cache, fetch=False):
             "python/python.exe",
         ):
             vr.require((private / name).is_file())
+        if vr.signed_record_required(tag):
+            modulus = os.environ.get("EIR_RELEASE_MODULUS", "")
+            vr.signing_modulus(modulus)
+            (base / "release-key.txt").write_text(modulus, encoding="ascii")
         (base / "scripts").mkdir()
         for name in TOOLS:
             shutil.copyfile(root / "scripts" / name, base / "scripts" / name)

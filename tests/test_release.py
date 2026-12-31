@@ -17,7 +17,7 @@ import release as rel  # noqa: E402
 import verify_release as v  # noqa: E402
 
 pytestmark = pytest.mark.component
-TAG = "v" + tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
+TAG = "v0.1.15"  # Last five-asset release. Signed batches are covered separately.
 SHA = "a" * 40
 DEF = "d" * 40
 
@@ -192,6 +192,8 @@ def make_batch(monkeypatch, merged_plan=None):
     if v.windows_required(TAG):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
+            if v.signed_record_required(TAG):
+                z.writestr("release-key.txt", os.environ["EIR_RELEASE_MODULUS"])
             z.writestr("scripts/maintenance-entry.ps1", b"entry")
             for name in ("pyproject.toml", "uv.lock", "runtime.txt"):
                 z.writestr(name, b"sample")
@@ -1269,8 +1271,15 @@ def test_first_write_requires_frozen_validation(monkeypatch, fault):
         rel.publish(TAG, SHA, 1, None, True)
 
 
-@pytest.mark.parametrize("tag", ["v0.1.13", "v0.1.15"])
-def test_validate_draft_resume_offline(monkeypatch, tag):
+@pytest.mark.parametrize("tag", ["v0.1.13", "v0.1.15", "v0.1.16"])
+def test_validate_draft_resume_offline(monkeypatch, tag, signing_identity):
+    signed = v.signed_record_required(tag)
+    if signed:
+        from cryptography.hazmat.primitives import serialization as ser
+
+        monkeypatch.setenv(
+            "EIR_RELEASE_MODULUS", format(signing_identity.public_key().public_numbers().n, "x")
+        )
     monkeypatch.setattr(sys.modules[__name__], "TAG", tag)
     api, record, info = make_batch(monkeypatch)
     for key, value in dict(
@@ -1312,6 +1321,9 @@ def test_validate_draft_resume_offline(monkeypatch, tag):
             assert assets.pop(v.EVIDENCE) == v.canonical(info)
             assert assets == v.frozen(TAG, 42, 2, 3)
             api["releases?per_page=100&page=1"] = [record]
+        elif operation == "upload":
+            assert signed and not record["draft"]
+            attach_seal(api, record, args[1])
         else:
             record["draft"] = False
             api["releases/tags/" + TAG] = record
@@ -1330,8 +1342,13 @@ def test_validate_draft_resume_offline(monkeypatch, tag):
         ).items():
             monkeypatch.setenv(k, val)
         writer_status(api, not draft)
+        if signed and draft:
+            pem = signing_identity.private_bytes(
+                ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()
+            )
+            monkeypatch.setenv("EIR_RELEASE_SIGNING_KEY", pem.decode())
         rel.main()
-    assert writes == ["create", "edit"]
+    assert writes == (["create", "edit", "upload"] if signed else ["create", "edit"])
     api["actions/artifacts/42"]["expired"] = True
     assert v.official(TAG, SHA)[0] == info
 
@@ -1556,6 +1573,8 @@ def test_windows_cli_dispatch(tmp_path, monkeypatch):
         else:
             cli()
     assert seen == [
+        "v0.1.15",
+        "package-v0.1.15",
         "v0.1.14",
         "package-v0.1.14",
         "v0.1.13",
@@ -1857,3 +1876,79 @@ def test_installer_bound_to_frozen_release(monkeypatch, tmp_path, fault):
         api[f"releases/assets/{item['id']}"] = data
     with pytest.raises(ValueError):
         v.official(TAG, SHA)
+
+
+@pytest.fixture(scope="module")
+def signing_identity():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return rsa.generate_private_key(65537, 3072)
+
+
+def attach_seal(api, record, path):
+    data = Path(path).read_bytes()
+    assert Path(path).name == v.SIGNED_RECORD
+    api["releases/assets/99"] = data
+    record["assets"].append(
+        dict(name=v.SIGNED_RECORD, size=len(data), id=99, digest="sha256:" + v.digest(data))
+    )
+
+
+@pytest.mark.parametrize("fault", ["ok", "key", "mismatch", "tamper", "missing"])
+def test_signed_publication(monkeypatch, signing_identity, fault):
+    from cryptography.hazmat.primitives import serialization as ser
+
+    monkeypatch.setattr(sys.modules[__name__], "TAG", "v0.1.16")
+    key = signing_identity
+    modulus = format(key.public_key().public_numbers().n, "x")
+    monkeypatch.setenv("EIR_RELEASE_MODULUS", modulus)
+    api, record, info = make_batch(monkeypatch)
+    calls = []
+
+    def gh(action, tag, *args):
+        assert tag == TAG
+        calls.append(action)
+        if action == "edit":
+            record["draft"] = False
+        else:
+            assert action == "upload" and not record["draft"]
+            attach_seal(api, record, args[0])
+
+    monkeypatch.setattr(rel, "gh", gh)
+    rel.publish(TAG, SHA, 1, record, False)
+    assert not calls
+    if fault == "key":
+        monkeypatch.delenv("EIR_RELEASE_SIGNING_KEY", raising=False)
+        with pytest.raises(ValueError):
+            rel.publish(TAG, SHA, 1, record, True)
+        assert not calls
+        return
+    if fault == "mismatch":
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        key = rsa.generate_private_key(65537, 3072)
+    pem = key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+    monkeypatch.setenv("EIR_RELEASE_SIGNING_KEY", pem.decode())
+    assert "EIR_RELEASE_SIGNING_KEY" not in rel.child_env()
+    if fault == "mismatch":
+        with pytest.raises(ValueError):
+            rel.publish(TAG, SHA, 1, record, True)
+        assert not calls
+        return
+    rel.publish(TAG, SHA, 1, record, True)
+    assert calls == ["edit", "upload"]
+    assert v.official(TAG, SHA)[0] == info
+    assert json.loads(v.export_record(TAG, SHA)) == json.loads(api["releases/assets/99"])["record"]
+    if fault == "tamper":
+        from cryptography.exceptions import InvalidSignature
+
+        envelope = json.loads(api["releases/assets/99"])
+        envelope["signature"] = "00" * 384
+        raw = api["releases/assets/99"] = v.canonical(envelope)
+        record["assets"][-1]["digest"] = "sha256:" + v.digest(raw)
+        with pytest.raises(InvalidSignature):
+            v.official(TAG, SHA)
+    if fault == "missing":
+        record["assets"].pop()
+        with pytest.raises(KeyError):
+            v.official(TAG, SHA)

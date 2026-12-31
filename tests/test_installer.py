@@ -421,3 +421,201 @@ def test_independent_record_and_recovery(example, monkeypatch):
     entry.write_bytes(b"different")
     with pytest.raises(ValueError):
         b.confirmation(embedded, entry)
+
+
+@pytest.mark.component
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows CNG")
+@pytest.mark.parametrize("fault", ["ok", "unavailable", "signature", "commit", "exe", "date"])
+def test_signed_online_only(example, monkeypatch, fault):
+    import io
+
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    b, args, _, project = example
+    import verify_release as v
+
+    key = rsa.generate_private_key(65537, 3072)
+    tag = "v0.1.16"
+    embedded = dict(
+        tag=tag, target="b" * 40, packages=[], repository=v.REPO, platform="windows-x86_64"
+    )
+    info = dict(
+        embedded,
+        format=3,
+        installer=dict(name=v.installer_name(tag), size=8, sha256=b.digest(args.launcher)),
+        publication=dict(run_id=3, attempt=1),
+        candidate=dict(run_id=1, attempt=1),
+        release=dict(run_id=2, attempt=1),
+    )
+    if fault == "commit":
+        info["target"] = "c" * 40
+    if fault == "exe":
+        info["installer"]["size"] += 1
+    (b.HERE / "verification.json").write_text(
+        json.dumps(dict(modulus=format(key.public_key().public_numbers().n, "x")))
+    )
+    date = "isolated candidate" if fault == "date" else "2026-12-31T00:00:00Z"
+    raw = v.sealed_record(info, date, {}, key)
+    if fault == "signature":
+        raw = raw.replace(b"2026-", b"2025-")
+
+    def read(url, timeout):
+        assert url == f"https://github.com/{v.REPO}/releases/download/{tag}/release-record.json"
+        if fault == "unavailable":
+            raise OSError
+        response = io.BytesIO(raw)
+        response.url = url
+        return response
+
+    monkeypatch.setattr(b.urllib.request, "urlopen", read)
+    monkeypatch.setenv("LOCALAPPDATA", str(project))
+    if fault == "ok":
+        path, pins = b.confirmation(embedded, args.launcher, "online")
+        assert json.loads(path.read_bytes()) == pins
+    else:
+        with pytest.raises(ValueError):
+            b.confirmation(embedded, args.launcher, "online")
+        assert not (b.HERE / "verified.json").exists()
+    assert not project.exists()
+
+
+@pytest.mark.component
+def test_workspace_suggestions_and_confirmation(example, monkeypatch):
+    import sqlite3
+
+    b, args, pins, project = example
+    (project / ".git").mkdir(parents=True)
+    (project / "pyproject.toml").write_text(f'[project]\nname="{b.PROJECT}"\nversion="0.1.15"')
+    pins["tag"] = "v0.1.16"
+    reg = project / ".replicator/task-registry.sqlite"
+    reg.parent.mkdir()
+    work = project.parent / "工作 区"
+    work.mkdir()
+    con = sqlite3.connect(reg)
+    con.execute("create table records(kind, value)")
+    con.executemany(
+        "insert into records values ('binding',?)", [(json.dumps({"workspace": str(work)}),)] * 2
+    )
+    con.commit()
+    con.close()
+    saved = reg.read_bytes()
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent))
+    answers = iter([str(project), "1", str(project.parent), "", "", "", "YES"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    monkeypatch.setattr(b, "run_core", lambda *a, **kw: kw)
+    assert b.choose(args, pins) == dict(
+        workspaces=[str(work), str(project.parent)], states=[], overwrite=False
+    )
+    assert reg.read_bytes() == saved
+    reg.write_bytes(b"bad")
+    assert b.suggested_workspaces(project) == []
+
+
+@pytest.mark.component
+def test_embedded_origins(example):
+    b, _, _, _ = example
+    for tag in ("v0.1.14", "v0.1.15"):
+        raw = (ROOT / "installer" / f"{tag}.json").read_bytes()
+        (b.HERE / f"previous-{tag}.json").write_bytes(raw)
+        assert b.previous_record(json.loads(raw)["target"]).read_bytes() == raw
+    with pytest.raises(ValueError):
+        b.previous_record("c" * 40)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("status", ["failed", "succeeded"])
+def test_setup_only_after_verified_install(example, monkeypatch, status):
+    b, args, pins, project = example
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent))
+    answers = iter([str(project), "1", "YES"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(b, "run_core", lambda *a: {"status": status})
+    seen = []
+    monkeypatch.setattr(b, "configure_key", lambda p, first: seen.append((p, first)) or 2)
+    assert b.choose(args, pins)["status"] == status
+    assert seen == ([(project, True)] if status == "succeeded" else [])
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "outcome", ["ok", "cancel", "unverified", "failed", "old", "wrong-version"]
+)
+def test_bound_key_menu(example, monkeypatch, outcome):
+    b, args, pins, project = example
+    home = b.prepare(args, pins, project)
+    args.launcher = home / "Maintenance.exe"
+    project.mkdir()
+    marker = dict(
+        version="0.1.13" if outcome == "old" else pins["tag"][1:],
+        commit="b" * 40 if outcome == "old" else pins["target"],
+        source="windows",
+        entry=".venv/Scripts/python.exe",
+    )
+    (project / ".eir-install.json").write_text(json.dumps(marker))
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent))
+    monkeypatch.setattr("builtins.input", lambda _: "3" if outcome != "old" else "4")
+    seen = []
+
+    def core(args, pins, path, action):
+        assert path == project and action == "verify"
+        seen.append(action)
+        return dict(
+            action=action,
+            status="failed" if outcome == "failed" else "succeeded",
+            actual_version="0.0.0" if outcome == "wrong-version" else marker["version"],
+        )
+
+    def configure(path, first):
+        assert path == project and not first
+        seen.append("key")
+        return {"cancel": 2, "unverified": 3}.get(outcome, 0)
+
+    monkeypatch.setattr(b, "run_core", core)
+    monkeypatch.setattr(b, "configure_key", configure)
+    if outcome == "unverified":
+        with pytest.raises(ValueError, match="重新核对"):
+            b.choose(args, pins)
+        assert seen == ["verify", "key"]
+    elif outcome in {"old", "wrong-version"}:
+        with pytest.raises(ValueError):
+            b.choose(args, pins)
+        assert seen == ([] if outcome == "old" else ["verify"])
+    else:
+        result = b.choose(args, pins)
+        assert seen == (["verify"] if outcome == "failed" else ["verify", "key"])
+        assert result["status"] == ("failed" if outcome == "failed" else "succeeded")
+        if outcome == "cancel":
+            assert "取消" in result["next_action"]
+
+
+@pytest.mark.component
+def test_key_console_interruption_requires_recheck(example, monkeypatch, capsys):
+    b, _, _, project = example
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(b.subprocess, "run", interrupt)
+    assert b.configure_key(project, first=False) == 3
+    output = capsys.readouterr().out
+    assert "重新核对" in output and "跳过" not in output and "保持不变" not in output
+
+
+@pytest.mark.component
+def test_key_console_inherits_terminal_without_credentials(example, monkeypatch):
+    b, _, _, project = example
+
+    def launch(args, **kwargs):
+        assert args == [
+            project / ".venv/Scripts/python.exe",
+            "-I",
+            "-B",
+            "-m",
+            "image_replicator.key_setup",
+            "manage",
+        ]
+        assert kwargs == {"cwd": project}
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(b.subprocess, "run", launch)
+    assert b.configure_key(project, first=False) == 0

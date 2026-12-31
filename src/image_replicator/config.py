@@ -25,15 +25,9 @@ def windows_user_value(name: str) -> str | None:
         return None
 
 
-def read_keys(project_root: Path) -> dict[str, str]:
-    path = project_root / ".env"
+def parse_env(content: str) -> dict[str, str | None]:
+    """Parse literal settings without interpolation or silent duplicates."""
     values: dict[str, str | None] = {}
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except FileNotFoundError:
-        content = ""
-    except (OSError, UnicodeError):
-        raise ValueError("Cannot read project .env") from None
     for binding in parse_stream(StringIO(content)):
         if binding.error:
             raise ValueError("Invalid syntax in project .env")
@@ -41,17 +35,37 @@ def read_keys(project_root: Path) -> dict[str, str]:
             if binding.key in values:
                 raise ValueError(f"Duplicate .env field: {binding.key}")
             values[binding.key] = binding.value
+    return values
+
+
+def key_source(values: dict[str, str | None], name: str) -> tuple[str, str | None]:
+    """Return the first defined source, including explicitly empty values."""
+    if name in values:
+        return ".env", values[name]
+    if name in os.environ:
+        return "进程环境", os.environ[name]
+    value = windows_user_value(name)
+    return ("Windows 用户环境" if value is not None else ""), value
+
+
+def valid_key(value: str | None) -> bool:
+    return bool(value and value.isascii() and value.isprintable() and value.strip())
+
+
+def read_keys(project_root: Path) -> dict[str, str]:
+    try:
+        content = (project_root / ".env").read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        content = ""
+    except (OSError, UnicodeError):
+        raise ValueError("Cannot read project .env") from None
+    values = parse_env(content)
     result = {}
     for name in KEYS:
-        if name in values:
-            value = values[name]
-        elif name in os.environ:
-            value = os.environ[name]
-        else:
-            value = windows_user_value(name)
-            if value is None:
-                raise ValueError(f"Missing credential: {name}")
-        if not value or not value.strip() or any(c in value for c in "\r\n\x00"):
+        source, value = key_source(values, name)
+        if not source:
+            raise ValueError(f"Missing credential: {name}")
+        if value is None or not valid_key(value):
             raise ValueError(f"Empty or invalid credential: {name}")
         result[name] = value
     return result
