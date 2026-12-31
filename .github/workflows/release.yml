@@ -89,7 +89,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: python scripts/release.py
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        with:
+          version: '0.12.23'
+          python-version: '3.12.14'
+          enable-cache: false
+      - run: uv sync --locked --only-group dev
+      - run: .venv/bin/python scripts/release.py
         env:
+          EIR_RELEASE_SIGNING_KEY: ${{ (inputs.action == 'publish' || inputs.action == 'resume') && secrets.EIR_RELEASE_SIGNING_KEY || '' }}
           PHASE: publish
           GH_TOKEN: ${{ github.token }}

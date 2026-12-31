@@ -10,8 +10,12 @@ from pathlib import Path
 import verify_release as vr
 
 
+def child_env():
+    return {k: v for k, v in os.environ.items() if k != "EIR_RELEASE_SIGNING_KEY"}
+
+
 def git(*args):
-    return subprocess.check_output(["git", *args]).decode().strip()
+    return subprocess.check_output(["git", *args], env=child_env()).decode().strip()
 
 
 def preflight(tag, sha, main, attempt):
@@ -44,7 +48,9 @@ def preflight(tag, sha, main, attempt):
 
 
 def gh(*args):
-    subprocess.run(["gh", "release", *args, "--repo", vr.REPO], check=True, timeout=180)
+    subprocess.run(
+        ["gh", "release", *args, "--repo", vr.REPO], check=True, timeout=180, env=child_env()
+    )
 
 
 def find_draft(tag):
@@ -59,6 +65,17 @@ def find_draft(tag):
         page += 1
     vr.require(len(matches) <= 1 and all(r["draft"] for r in matches))
     return matches[0] if matches else None
+
+
+def signing_key(tag, files):
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    raw = os.environ.pop("EIR_RELEASE_SIGNING_KEY", "")
+    vr.require(raw)
+    key = load_pem_private_key(raw.encode(), password=None)
+    numbers = key.public_key().public_numbers()
+    vr.require(numbers.e == 65537 and numbers.n == vr.public_key(tag, files))
+    return key
 
 
 def publish(tag, sha, main, record, public):
@@ -114,11 +131,22 @@ def publish(tag, sha, main, record, public):
     vr.require(record["body"] == notes and record["name"] == tag)
     vr.require(vr.verify_assets(record, tag, sha, True, writer=writer) == (info, files))
     if public:
+        key = signing_key(tag, files) if vr.signed_record_required(tag) else None
         gh("edit", tag, "--draft=false")
+        live = vr.request("releases/tags/" + tag)
+        vr.require(live["id"] == record["id"])
         vr.require(
-            vr.verify_assets(vr.request("releases/tags/" + tag), tag, sha, writer=writer)
-            == (info, files)
+            vr.verify_assets(live, tag, sha, writer=writer, before_seal=True) == (info, files)
         )
+        if key:
+            sealed = vr.sealed_record(info, live["published_at"], files, key)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / vr.SIGNED_RECORD
+                path.write_bytes(sealed)
+                gh("upload", tag, str(path))
+            current = vr.request("releases/tags/" + tag)
+            vr.require(current["id"] == record["id"])
+            vr.require(vr.verify_assets(current, tag, sha, writer=writer) == (info, files))
     print(
         "Public release verified" if public else "Draft verified",
         tag,

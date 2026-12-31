@@ -1,6 +1,6 @@
 [project]
 name = "ecommerce-image-replicator-mcp"
-version = "0.1.15"
+version = "0.1.16"
 description = "Durable LangGraph image replication workflow exposed over MCP stdio"
 requires-python = ">=3.12"
 dependencies = [
@@ -25,6 +25,7 @@ dev = [
     "mypy>=1.19",
     "pip-audit>=2.10",
     "coverage>=7,<8",
+    "cryptography>=50,<51",
     "pyyaml>=6,<7",
     "markdown-it-py>=4,<5",
 ]

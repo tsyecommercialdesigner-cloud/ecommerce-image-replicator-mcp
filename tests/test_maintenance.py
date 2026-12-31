@@ -879,7 +879,8 @@ def test_private_package(tmp_path, wheel, name):
 
 
 @pytest.mark.parametrize(
-    "version", ["0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14"]
+    "version",
+    ["0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15"],
 )
 def test_source_matrix(version, monkeypatch):
     sha = m.KNOWN[version]
@@ -887,6 +888,8 @@ def test_source_matrix(version, monkeypatch):
     assert {"0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14"}.isdisjoint(
         m.RELEASE["HISTORY"]
     ) and len(sha) == 40
+    if version == "0.1.15":
+        assert sha == "f071500a3bdc7698e78f0dfd1680af26f163c8f6"
     if version == "0.1.14":
         assert sha == "23db390215679d615adb6685834c6b4dad9ace51"
     if version == "0.1.13":

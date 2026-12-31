@@ -76,6 +76,8 @@ jobs:
           enable-cache: false
       - run: uv sync --locked
       - name: Build once
+        env:
+          EIR_RELEASE_MODULUS: ${{ vars.EIR_RELEASE_MODULUS }}
         shell: pwsh
         run: ./scripts/ci/release.ps1 -Stage build
       - id: manifest
@@ -127,7 +129,7 @@ jobs:
       - name: Verify historical upgrades and rollbacks
         if: runner.os == 'Windows'
         run: |
-          foreach ($version in 'v0.1.14','package-v0.1.14','v0.1.13','v0.1.12','v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11','package') {
+          foreach ($version in 'v0.1.15','package-v0.1.15','v0.1.14','package-v0.1.14','v0.1.13','v0.1.12','v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11','package') {
             uv run --no-sync python tests/upgrade_roundtrip.py --baseline $version --candidate $env:TARGET --dist dist
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
