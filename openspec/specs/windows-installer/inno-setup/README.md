@@ -1,6 +1,6 @@
 # Inno Setup 单文件入口模板
 
-[公共脚本](setup.iss)负责把一个经核验的维护入口放在当前用户目录，提供简体中文向导、可选开始菜单快捷方式和卸载注册。适用范围是 Windows x64 上的首次部署。示例安装一份文本，实际项目提供自己的维护程序。已有安装、旧版迁移、升级与恢复交给[项目维护逻辑](../ADAPTER_CONTRACT.md)。此模板不直接覆盖已有目录。
+[公共脚本](setup.iss)提供 [Python 直接引导](#python-直接引导)和已构建 EXE 两种模式。后者负责把一个经核验的维护入口放在当前用户目录，提供简体中文向导、可选开始菜单快捷方式和卸载注册。适用范围是 Windows x64 上的首次部署。示例安装一份文本，实际项目提供自己的维护程序。已有安装、旧版迁移、升级与恢复交给[项目维护逻辑](../ADAPTER_CONTRACT.md)。此模板不直接覆盖已有目录。
 
 按 [ADR-002](../ADR-002-windows-installer.md)评估是否采用。Agent Skills 默认整包交付，确需 EXE 也可采用更简单的等效入口。无状态技能无需独立工具。MCP Server 保留 L1 至 L3 分级，L3 要求自包含独立维护程序。已有 Python 逻辑可继续复用。未选用本模板的项目无需安装 Inno Setup。
 
@@ -64,7 +64,45 @@ if ((Test-Path -LiteralPath $Marker) -or (Test-Path -LiteralPath $Key) -or
 
 记录编译器、平台、脚本和产物摘要、各步退出码及状态。核实只剩本轮的 `keep.txt` 后移除该测试文件及空目录，清理本轮输出目录，再测另一副本。也可直接销毁隔离环境。勿递归删除成员目录。首次专项与项目[分层验收](../ACCEPTANCE.md)分开记录，示例不得发布。
 
+## Python 直接引导
+
+Python MCP Server 优先用此模式复用自己的维护工具。已构建 EXE 及独立技能沿用[原入口](#接入实际项目)。两种模式共用 `setup.iss`，仅在项目脚本显式定义 `PythonDirect` 时包含 [python-direct.iss](python-direct.iss)。维护逻辑由项目提供，公共脚本不写应用目录、不注册卸载器、不创建持久快捷方式。
+
+### 项目构建输入
+
+校验项目配置和独立发行记录后，在项目 `installer/project.iss` 中静态绑定以下输入。示意中的占位值必须替换。构建仍用上面的 ISCC，禁止直接编译包含文件。
+
+```iss
+#define ProjectType "mcp-server"
+#define EntryId "example-maintenance"
+#define EntryName "Example Maintenance"
+#define EntryVersion "1.0.0"
+#define TargetArch "x64"
+#define PythonDirect
+#define PayloadSource AddBackslash(SourcePath) + "maintenance.zip"
+#define PayloadSHA256 "<经独立核对的维护 ZIP SHA-256>"
+#define RuntimeVersion "<已批准且确有官方嵌入包的 x.y.z>"
+#define RuntimeBytes 0
+#define RuntimeSHA256 "<经独立核对的运行包 SHA-256>"
+; 仅对允许原生 HTTPS 自动重定向的在线入口去掉下一行的注释
+; #define EnableRuntimeDownload
+#include "..\openspec\specs\windows-installer\inno-setup\setup.iss"
+```
+
+- 运行包为官方 Windows x64 原件 `python-<RuntimeVersion>-embed-amd64.zip`。填写准确字节数和两个 SHA-256 值（各 64 个十六进制字符）。固定版本、平台、ABI、下载来源、原件长度和摘要相互对应。不要猜测 Python 3.12.14 的嵌入包地址。
+- 项目维护 ZIP 根下提供 `bootstrap.py` 与已锁定、获准分发的运行依赖。不得含未获授权的运行时或 VC DLL。先审查两个 ZIP 的实际清单和解压后空间，排除越界、链接、设备名、大小写冲突、重名及异常膨胀，再将可信摘要绑定到构建。前置核验有缺口就不要启用。用户提供的任意包不能作为引导输入。
+- `PayloadSHA256` 与编译载荷必须相符。按原规则核验最终 EXE 与适用签名，独立建立对入口的信任。同一入口默认只用本地材料。仅当项目允许原生下载自动跟随重定向时启用在线选项。要求逐跳域名约束时使用已验证的受控获取方式或保留现有入口。摘要不代替来源与发行资格。
+
+### 操作与交接
+
+1. 双击后选择来源。默认离线，从 EXE 同目录读取匹配文件名的运行包。联网选项仅在编译启用时可见，固定访问 `https://www.python.org/ftp/python/<RuntimeVersion>/<运行包文件名>`。不允许输入 URL、切换全局 Python 或失败后跨渠道重试。维护者可用 `/Bootstrap=online` 或 `/Bootstrap=offline` 预选，静默测试同样适用。
+2. 入口核对独立临时副本的长度和摘要，再以 `ArchiveExtraction=full` 分目录展开。用私有 `python.exe -I -B -S` 执行绝对路径的 `bootstrap.py`，工作目录为临时工具目录。项目需按嵌入式解释器的 `._pth` 和隔离参数验证实际导入，按需从已核验的脚本目录定位依赖，不依赖用户环境、当前目录搜索或 `pip`。
+3. 参数为 `--mode`、`--launcher`（本次启动的外层 EXE）、`--runtime-archive`、`--maintenance-archive`（两个临时 ZIP 路径）和 `--entry-version`。项目按[适配接口](../ADAPTER_CONTRACT.md)识别实例，提供操作确认及结果。离线仅用本地完整材料与独立可信证据。切换前保留并验证应用外的长期维护入口、运行包、原版与恢复记录。工具如需生成个人离线包，自行完成组装及复验。
+4. 引导程序同步等待，项目在完成请求核对、业务复验和结果展示后才可返回零。失败返回非零，入口停止并提示，静默模式安装准备失败为 7。重新打开先检查中断现场。所有临时路径只在本次交接中有效，不从这里异步启动后续维护。入口退出零不单独证明安装或升级成功。
+
 ## 接入实际项目
+
+本节仅适用于已构建 EXE 模式，不定义 `PythonDirect`。
 
 1. 按[接入指南](../guide.md)校验项目 TOML 与同版 Schema，再复核项目语义和发行证据。以校验过的配置、固定版本发行记录和构建清单为依据，逐项映射下表。脚本不解析 TOML。禁止直接插入外部文本、凭据、下载地址、命令或未经审阅的包含文件。
 2. 仅在项目尚无入口时以 [project.example.iss](project.example.iss) 为起点创建 `installer/project.iss`。移除 `DemoOnly` 及全部示例值，按表定义宏，在 `[Code]` 中实现下述两个函数。最后一行改为 `#include "..\openspec\specs\windows-installer\inno-setup\setup.iss"`。只改项目文件，公共脚本按同版契约更新。

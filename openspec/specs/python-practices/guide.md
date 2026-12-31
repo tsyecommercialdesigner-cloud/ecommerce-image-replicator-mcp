@@ -34,7 +34,17 @@ uv run --no-sync python -m pytest tests/unit "--junitxml=$Report"
 3. 有 `uv.lock` 时以该解释器绝对路径作为 `--python` 参数执行 `uv sync --locked --no-python-downloads`。项目要求的锁文件缺失时直接失败。应用与维护工具按各自的锁文件分别验证。
 4. 在实际运行进程核对 `sys.executable`、`sys.base_prefix`、`sys.version_info` 和架构。虚拟环境入口应位于项目环境，基础路径应与受管解释器一致。仅执行当前层的测试，在仅有运行依赖的环境验证真实导入、原生扩展和入口行为。
 
+## 稳定入口与环境管理
+
+受管应用由安装或维护流程用 uv 选定解释器，按锁在实际目标路径准备项目环境。Host 日常优先直接调用安装好的控制台入口，或使用该环境的 `python.exe` 和固定的 `-m` 模块参数。直接启动仍需保留虚拟环境依赖的基础 Python，退役前核对现用及可回滚版本的引用。
+
+例如，只有在 `D:\MCP\example\.venv\Scripts\example-mcp.exe` 跨版本保持有效时才将它写入 Host 配置。并存版本分别在最终位置建环境，由[稳定运行入口](../engineering-practices/guide.md#本地服务稳定运行入口)选择相应程序。不要移动已生成的虚拟环境或假设控制台脚本内的绝对路径会自动更新。
+
+开发调试可用 `uv run`。已有受管部署确需沿用时，固定已验证的 uv 绝对路径、项目目录及启动参数，采用 `--no-sync`、`--no-python-downloads`、`--offline` 或经过验证的等效限制。确认无隐式准备行为，不能仅凭参数判断。直接启动路径无需为查找 uv 而阻断服务。
+
 ## 按维护风险选择交付方式
+
+Windows Python 独立工具优先按 [ADR-002](../windows-installer/ADR-002-windows-installer.md) 接入 [PythonDirect](../windows-installer/inno-setup/README.md#python-直接引导)。维护解释器与应用环境分别锁定、验证来源和许可。默认应用版本 3.12.14 没有官方 Windows 嵌入 ZIP，不推定可用，不静默降级。工具如需独立选版，须明确获准，另验依赖 ABI、`._pth`、原生扩展及隔离导入。保留已有合规 EXE，避免重复实现。
 
 维护 L1 随整包保留原运行条件，维护 L2 在独立版本目录准备依赖并验证回切，维护 L3 另验自包含独立工具和迁移恢复。在实际运行路径准备并验证受隔离的环境。切回时检查解释器、`sys.prefix`、模块和资源路径。不得把复制 `.venv` 到新路径当作可靠恢复。
 
@@ -56,7 +66,7 @@ Python HTTP 客户端的记录只覆盖已接入的调用。若通过 `subproces
 
 - 使用经核验的解释器路径，自动依据 `uv.lock` 或已有等效锁准备项目专属虚拟环境。调用 uv 时预检与执行使用同一获准路径。禁止另装 uv、写入系统包目录或依赖临时缓存恢复旧版。
 - 项目不得隐式获取解释器。使用目标版本实测支持的 [`--no-python-downloads`](https://docs.astral.sh/uv/concepts/python-versions/) 或等效受控配置，覆盖预检和执行。查找基础解释器时可配合 `--managed-python` 和精确版本，避免选到其他来源的 Python。该选项仅限制 Python 下载，依赖来源和断网条件另行核验。若不能落实限制或找不到批准的解释器，停止并联系 IT。
-- 日常调用优先直接使用已准备的虚拟环境入口。IT 更新工具后复核解释器、模块及原生扩展兼容性，不静默换用系统默认 Python。
+- 日常按[稳定入口约定](#稳定入口与环境管理)启动。IT 更新工具后复核解释器、模块及原生扩展兼容性，不静默换用系统默认 Python。
 - 按[长期安全更新策略](../engineering-practices/guide.md#长期安全更新策略)分别评估 CPython、uv 和锁定依赖。升级解释器补丁时核对 `.python-version`、项目支持范围和构建输入，按需更新锁文件并在隔离环境重建验证。仅更新 uv 时验证锁格式与实际安装参数。不得为回退绕过精确版本约束，原版仅支持已撤销解释器时停止并协调修复。
 
 ## 自包含交付

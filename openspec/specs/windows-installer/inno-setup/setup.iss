@@ -43,16 +43,22 @@
   #if (LowerCase(EntryId) == "openspec-inno-demo-bd728cea") || (EntryName == "OpenSpec Inno Demo")
     #error Replace demo identity before packaging
   #endif
-  #if LowerCase(ExtractFileExt(PayloadSource)) != "exe"
-    #error Expected a single maintenance executable
-  #endif
   #ifndef PayloadSHA256
     #error Pin the reviewed maintenance entry SHA-256
   #endif
   #if LowerCase(GetSHA256OfFile(PayloadSource)) != LowerCase(PayloadSHA256)
     #error Maintenance entry digest mismatch
   #endif
-  #define InstalledFile "maintenance.exe"
+  #ifdef PythonDirect
+    #if (ProjectType != "mcp-server") || (LowerCase(ExtractFileExt(PayloadSource)) != "zip")
+      #error PythonDirect requires a reviewed MCP Server maintenance ZIP
+    #endif
+  #else
+    #if LowerCase(ExtractFileExt(PayloadSource)) != "exe"
+      #error Expected a single maintenance executable
+    #endif
+    #define InstalledFile "maintenance.exe"
+  #endif
 #endif
 
 [Setup]
@@ -64,8 +70,15 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 PrivilegesRequired=lowest
 SetupMutex=Local\{#EntryId}-setup
+#ifdef PythonDirect
+CreateAppDir=no
+Uninstallable=no
+ArchiveExtraction=full
+DisableReadyPage=no
+#else
 DefaultDirName={localappdata}\{#EntryId}
 DisableDirPage=yes
+#endif
 UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 CloseApplications=no
@@ -75,12 +88,17 @@ OutputDir=output
 OutputBaseFilename={#EntryId}-{#EntryVersion}-win-{#TargetArch}
 #ifdef SigningProfile
 SignTool={#SigningProfile}
+#ifndef PythonDirect
 SignedUninstaller=yes
+#endif
 #endif
 
 [Languages]
 Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
+#ifdef PythonDirect
+#include "python-direct.iss"
+#else
 [Messages]
 #ifdef DemoOnly
 FinishedLabelNoIcons=示例文本已安装。未安装技能或服务器。
@@ -154,4 +172,5 @@ begin
   if not Result then
     SuppressibleMsgBox('尚未确认可安全移除维护入口。请先检查业务安装与恢复材料。', mbError, MB_OK, IDOK);
 end;
+#endif
 #endif

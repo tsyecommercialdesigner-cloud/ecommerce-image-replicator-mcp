@@ -21,6 +21,10 @@
 
 Windows x64 公共入口采用 Inno Setup 7.1.1 x64 正式基线。两个示例均固定 `compiler_version = "7.1.1"`。`architecture = "x64"` 表示目标应用架构，不能证明所用编译器为 x64。构建端另按 [ADR-002 的验收依据](ADR-002-windows-installer.md#正式基线的验收依据)核对官方发行件和实际调用的编译器，按[长期版本维护策略](ADR-002-windows-installer.md#长期版本维护策略)处理偏差。无安装器的交付路径不引入此依赖。
 
+## 选择引导模式
+
+Python MCP Server 优先选[直接引导](inno-setup/README.md#python-直接引导)，独立技能或已有维护 EXE 可沿用[现成入口](inno-setup/README.md#接入实际项目)。两者均由项目静态选择。契约 1.1 的 TOML 和 Schema 保持兼容，`runtime` 仍描述应用环境。维护包、独立解释器、可信摘要、允许的下载行为与离线材料另在经审查的构建输入中绑定，不从 TOML 执行命令。实际采用独立工具的服务器声明 `maintenance.independent = true`，按原等级验证。
+
 ## 版本与类型
 
 新配置使用 `schema_version = "1.1"`。先按实际交付物确定类型，不能仅凭配置自报。安装服务器及其随附技能用 `mcp-server`。独立交付的技能用 `agent-skills`。同一源码分别发行两种产品时分别核验。类型与实际不符即停止，禁止改类型规避维护等级或验收。

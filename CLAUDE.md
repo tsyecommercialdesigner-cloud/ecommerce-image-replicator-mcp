@@ -28,7 +28,8 @@
 
 ## Review Focus
 
-- 涉及 Windows 安装器或维护路径时先读[Windows 安装维护主规范](openspec/specs/windows-installer/spec.md)，按 AGENTS.md 选读服务器路径的本地附件，核实等级与 MCP 发现，随附技能另验。依照 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md) 区分公共基线与项目已验收组合。核对适配结果及外层安装完成后业务失败的恢复路径。按 AGENTS.md 复核 Windows 双击 EXE、分级维护和签名要求。核对无需命令的成员流程以及删除下载件后的恢复路径，不能将联网引导当作离线安装。内部默认以独立工作站为准，检查是否误将集中部署或专项审计设为必需。区分摘要匹配、发布者可信和策略允许执行，核实真实下载与恢复的验收范围，不以开发机成功代替。采用[公共安装模板](openspec/specs/windows-installer/inno-setup/README.md)时，构建端锁定正式基线 Inno Setup 7.1.1 x64，引用同版 `setup.iss`。不得发布示例或以入口安装成功代替业务复验。
+- 本地 stdio 服务按[稳定入口约定](openspec/specs/engineering-practices/guide.md#本地服务稳定运行入口)接入。uv 管理受管 Python 环境，Host 优先直接启动服务。升级与故障恢复按等级交给维护流程，L3 使用独立工具。常规升级、回滚沿用原 Host 配置并复验，旧入口迁移先获授权。
+- 涉及 Windows 安装器或维护路径时先读[Windows 安装维护主规范](openspec/specs/windows-installer/spec.md)，按 AGENTS.md 选读服务器路径的本地附件，核实等级与 MCP 发现，随附技能另验。依照 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md) 区分公共基线与项目已验收组合。核对适配结果及外层安装完成后业务失败的恢复路径。按 AGENTS.md 复核 Windows 双击 EXE、分级维护和签名要求。核对无需命令的成员流程以及删除下载件后的恢复路径，不能将联网引导当作离线安装。内部默认以独立工作站为准，检查是否误将集中部署或专项审计设为必需。区分摘要匹配、发布者可信和策略允许执行，核实真实下载与恢复的验收范围，不以开发机成功代替。采用[公共安装模板](openspec/specs/windows-installer/inno-setup/README.md)时，构建端锁定正式基线 Inno Setup 7.1.1 x64，引用同版 `setup.iss`。Python 独立工具优先按[直接引导](openspec/specs/windows-installer/inno-setup/README.md#python-直接引导)接入，核实私有运行包、离线材料及应用外恢复入口。已有 EXE 可沿用。不得发布示例或以入口安装成功代替业务复验。
 
 - proposal：动机、范围、能力映射与影响。
 - specs：可观察行为、成功/失败场景与验收条件。

@@ -96,7 +96,7 @@ if ($LASTEXITCODE -ne 0) { throw '无法取得模板差异' }
 | B 混合配置 | `PROJECT_SETUP.md`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.gitignore`、`.codex/hooks.json`、`.claude/settings.json`、`.agents/hooks.json`、`.github/workflows/`、`.github/rulesets/`、`scripts/ci/` 中的模板文件。逐项迁移公共变更，保留项目目标、真实命令、测试、权限、额外规则及自定义逻辑 |
 | C 项目专属 | 项目 `installer/` 下的实际配置、安装脚本、资源和适配代码、服务实现、协议契约、内置 Skills 与运行状态、业务代码、测试、项目文档、`README.md`、`MANUAL.md`、`CHANGELOG.md`、业务规范、`openspec/changes/`、项目独有配置、依赖清单与锁文件、凭据及本地数据。同步不改写，必要适配另行评审 |
 
-**Windows 安装契约按同一版本核对。** 初次引入或更新时，按[文件清单](PROJECT_SETUP.md#核对第七项规范-windows-installer)从同一 Remote 提交比对主规范与十份附件，包括 [inno-setup](openspec/specs/windows-installer/inno-setup/README.md) 下的说明和两份脚本。脚本和包含路径变动须先审阅再编译，按风险核实项目适配。不得自动执行示例或覆盖项目的 `installer/project.iss`、配置、适配器与品牌资源。已有同名规范、定制 Schema 或旧版配置时先做三方评估，不能直接覆盖或混用不同版本。涉及不兼容变更时，先说明对构建、维护和回退的影响，确认迁移方案后再成组接入。未决时暂缓整组及依赖项，不推进基线。
+**Windows 安装契约按同一版本核对。** 初次引入或更新时，按[文件清单](PROJECT_SETUP.md#核对第七项规范-windows-installer)从同一 Remote 提交比对主规范与全部附件，包括 [inno-setup](openspec/specs/windows-installer/inno-setup/README.md) 下的说明、公共脚本、示例及 `python-direct.iss`。更新公共副本不自动切换项目接入模式。脚本和包含路径变动须先审阅再编译，按风险核实项目适配。不得自动执行示例或覆盖项目的 `installer/project.iss`、配置、适配器与品牌资源。已有同名规范、定制 Schema 或旧版配置时先做三方评估，不能直接覆盖或混用不同版本。涉及不兼容变更时，先说明对构建、维护和回退的影响，确认迁移方案后再成组接入。未决时暂缓整组及依赖项，不推进基线。
 
 接入后验证 OpenSpec 可发现[主规范](openspec/specs/windows-installer/spec.md)，本地链接和附件可用。采用通用配置时按[指南](openspec/specs/windows-installer/guide.md)用配套 Schema 校验解析后的示例和实际配置，分开核实项目语义及适配结果。MCP Server 原 1.0 配置可继续按原约定使用，升级前核实工具支持，再同时更新版本和服务器类型，保留维护等级。实际配置需迁移时另行评审，禁止以示例替换项目 `installer/installer.toml`。回退时恢复已验证的配套版本并复核配置兼容性。
 
