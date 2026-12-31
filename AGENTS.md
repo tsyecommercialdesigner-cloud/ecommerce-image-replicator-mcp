@@ -37,7 +37,8 @@ Codex CLI 与 Agy CLI 共用本文件。Agy CLI 另读 [GEMINI.md](GEMINI.md)，
 
 - 面向 Windows 本地普通成员时，按[单文件交付规范](openspec/specs/engineering-practices/guide.md#windows-单文件安装与独立维护程序交付规范)默认提供双击 EXE。按状态展示操作，自动核验和准备材料。手册不让成员运行脚本、取清单或填写摘要。L1 可用便携包，L2 优先轻量入口，L3 必须有自包含独立工具。声明例外理由，发布前验证删除下载件后的维护及断网恢复。
 
-- 涉及 Windows 安装器设计、开发、配置、构建、升级、回滚、卸载、评审或发布验收时，先读[Windows 安装维护主规范](openspec/specs/windows-installer/spec.md)，再按[指南](openspec/specs/windows-installer/guide.md)选读 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md)、示例与 Schema、适配接口或验收矩阵。选择服务器示例并核实等级、授权、真实路径和回执。内置技能另验加载，不得以技能配置替代服务器验收。优先复用 Python 维护逻辑，NSIS 备选。保留项目 `installer/` 定制，不凭安装器退出码判定成功。采用[公共安装模板](openspec/specs/windows-installer/inno-setup/README.md)时，构建端锁定正式基线 Inno Setup 7.1.1 x64，引用同版 `setup.iss`。复用公共验收证据，遇版本、安全或平台变化按 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md#长期版本维护策略)确定复验范围，不自动升级。不得发布示例或以入口安装成功代替业务复验。无关任务不加载附件。
+- 本地 stdio 服务按[稳定入口约定](openspec/specs/engineering-practices/guide.md#本地服务稳定运行入口)接入。uv 管理受管 Python 环境，Host 优先直接启动服务。升级与故障恢复按等级交给维护流程，L3 使用独立工具。常规升级、回滚沿用原 Host 配置并复验，旧入口迁移先获授权。
+- 涉及 Windows 安装器设计、开发、配置、构建、升级、回滚、卸载、评审或发布验收时，先读[Windows 安装维护主规范](openspec/specs/windows-installer/spec.md)，再按[指南](openspec/specs/windows-installer/guide.md)选读 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md)、示例与 Schema、适配接口或验收矩阵。选择服务器示例并核实等级、授权、真实路径和回执。内置技能另验加载，不得以技能配置替代服务器验收。优先复用 Python 维护逻辑，NSIS 备选。保留项目 `installer/` 定制，不凭安装器退出码判定成功。采用[公共安装模板](openspec/specs/windows-installer/inno-setup/README.md)时，构建端锁定正式基线 Inno Setup 7.1.1 x64，引用同版 `setup.iss`。Python 独立工具优先按[直接引导](openspec/specs/windows-installer/inno-setup/README.md#python-直接引导)接入，核实私有运行包、离线材料及应用外恢复入口。已有 EXE 可沿用。复用公共验收证据，遇版本、安全或平台变化按 [ADR-002](openspec/specs/windows-installer/ADR-002-windows-installer.md#长期版本维护策略)确定复验范围，不自动升级。不得发布示例或以入口安装成功代替业务复验。无关任务不加载附件。
 
 - 内部 Windows 交付默认采用[独立工作站](openspec/specs/engineering-practices/guide.md#轻量级内部分发与非集中管理终端兼容机制)，优先复用已有环境，按需由获授权的维护者逐台准备。集中管理为可选扩展，不预设域、证书服务或重型审计。
 

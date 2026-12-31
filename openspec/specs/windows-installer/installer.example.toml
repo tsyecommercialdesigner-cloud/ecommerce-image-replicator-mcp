@@ -24,7 +24,7 @@ provision = "managed" # 应用复用获准环境，离线时须预备运行时�
 
 [maintenance]
 level = 2
-independent = false # 轻量切换，原版和恢复入口仍须离线可用
+independent = false # L2 轻量示例。接入 PythonDirect 独立工具时改为 true，等级按实际风险确定
 adapter = "example-mcp" # 由项目静态映射，禁止解释为命令
 migration = false
 preserve = ["config", "history", "outputs"] # 数据角色，由适配器解析真实位置
