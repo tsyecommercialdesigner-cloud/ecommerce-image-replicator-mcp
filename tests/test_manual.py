@@ -2,8 +2,11 @@
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -48,7 +51,7 @@ def test_bad_examples(monkeypatch, bad):
     text = (ROOT / "MANUAL.md").read_text("utf8")
     before, after = {
         "json": ('"mcpServers":', '"mcpServers":invalid'),
-        "dir": ("--directory", "--bad-dir"),
+        "dir": ("--project-root", "--bad-dir"),
         "cli": ("config.toml", "config.ini"),
         "profile": ("transport: stdio", "transport: http"),
         "link": ("docs/guidebook-of-ecommerce-image-replicator-mcp.md", "missing-abc"),
@@ -162,7 +165,8 @@ def test_six_tasks(monkeypatch):
         c.validate(
             text.replace("## 安装\n", "")
             .replace("## 下载\n", "## 下载与安装\n")
-            .replace("(#下载)", "(#下载与安装)"),
+            .replace("(#下载)", "(#下载与安装)")
+            .replace("(#安装)", "(#下载与安装)"),
             "dev",
         )
     for bad in ("UPGRADE_OK", "INSTALL_OK", "get_run", "artifacts/", "ROLLBACK_OK", "收费", "匿名"):
@@ -193,7 +197,16 @@ def test_native_config_merge():
             else:
                 services.update(example["mcp_servers" if lang == "toml" else "mcpServers"])
         assert set(services) == {"other", c.SERVICE} and services["other"] is original
-        assert services[c.SERVICE]["command"] == "uv"
+        service = services[c.SERVICE]
+        assert service["command"].replace("\\", "/") == c.INSTALL + "/.venv/Scripts/python.exe"
+        assert service["args"] == [
+            "-I",
+            "-B",
+            "-m",
+            "image_replicator",
+            "--project-root",
+            c.INSTALL.replace("/", "\\"),
+        ]
 
 
 @pytest.mark.contract
@@ -316,7 +329,20 @@ def test_documented_commands_and_template():
     assert any(lang == "powershell" for lang, _, _ in c.code_blocks(text))
     c.check_readme(text)
     ref = json.loads((ROOT / ".mcp.json.example").read_text("utf8"))
-    assert ref == json.loads((ROOT / "docs/hosts/cherry-studio.json").read_text("utf8"))
+    for name in ("cherry-studio", "claude-3p", "claude-code"):
+        assert ref == json.loads((ROOT / f"docs/hosts/{name}.json").read_text("utf8"))
+
+
+@pytest.mark.component
+def test_legacy_uv_only_for_tagged_templates(monkeypatch):
+    monkeypatch.setattr(c, "parse_shell", lambda *args: None)
+    revision = "refs/tags/v0.1.14"
+    historical = c.material("MANUAL.md", revision)
+    assert c.check_examples(historical, revision)
+    read = c.material
+    monkeypatch.setattr(c, "material", lambda name, rev: read(name, revision))
+    with pytest.raises(ValueError, match="启动模板"):
+        c.check_examples(historical)
 
 
 @pytest.mark.component
@@ -336,25 +362,81 @@ def test_shell_examples_both_documents(lang):
         c.validate(block(broken) + manual, "dev")
 
 
+@pytest.fixture
+def installed_entry(workspace):
+    app = workspace / "中文 安装"
+    app.mkdir()
+    for name in ("pyproject.toml", "uv.lock"):
+        shutil.copyfile(ROOT / name, app / name)
+    shutil.copytree(ROOT / "src", app / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    env = {
+        k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
+    }
+    subprocess.run(
+        [
+            "uv",
+            "sync",
+            "--offline",
+            "--no-python-downloads",
+            "--locked",
+            "--no-dev",
+            "--python",
+            sys.executable,
+        ],
+        cwd=app,
+        env=env,
+        check=True,
+        timeout=120,
+    )
+    service = json.loads((ROOT / ".mcp.json.example").read_text("utf8"))["mcpServers"][c.SERVICE]
+    path = service["command"].replace("\\", "/")
+    assert path == c.INSTALL + "/.venv/Scripts/python.exe"
+    python = (
+        app / path.removeprefix(c.INSTALL + "/") if os.name == "nt" else app / ".venv/bin/python"
+    )
+    assert service["args"][-1].replace("\\", "/") == c.INSTALL
+    return app, python, [*service["args"][:-1], str(app)]
+
+
 @pytest.mark.integration
-async def test_doc_stdio_entry(workspace):
+async def test_doc_stdio_entry(workspace, installed_entry):
     from mcp.client.session import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
 
-    args = json.loads((ROOT / ".mcp.json.example").read_text("utf8"))["mcpServers"][c.SERVICE][
-        "args"
-    ]
-    assert args[4:8] == ["python", "-m", "image_replicator", "--project-root"]
+    app, python, args = installed_entry
+    expected = tomllib.loads((app / "pyproject.toml").read_text("utf8"))["project"]["version"]
+    (workspace / "image_replicator.py").write_text("raise RuntimeError('wrong module')")
     params = StdioServerParameters(
-        command=sys.executable, args=[*args[5:8], str(ROOT), "--state-dir", str(workspace)]
+        command=str(python),
+        args=args,
+        cwd=workspace,
+        env={"PATH": "", "PYTHONPATH": str(workspace), "VIRTUAL_ENV": str(workspace)},
     )
-    async with stdio_client(params) as (read, write):
-        async with ClientSession(read, write) as client:
-            await client.discover()
-            assert not (
-                await client.call_tool("inspect_inputs", {"workspace": str(workspace)})
-            ).is_error
-            assert (await client.call_tool("inspect_inputs", {"workspace": "relative"})).is_error
+    run_id = None
+    for _ in range(2):
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as client:
+                await client.discover()
+                assert client.server_info.version == expected
+                assert len((await client.list_tools()).tools) == 12
+                data = await client.read_resource("replicator://input-contract")
+                contract = json.loads(data.contents[0].text)
+                assert contract["workspace_mode"] == "task"
+                assert Path(contract["state_directory"]) == app
+                scope = {"workspace": str(workspace)}
+                assert not (await client.call_tool("inspect_inputs", scope)).is_error
+                bad = await client.call_tool("inspect_inputs", {"workspace": "relative"})
+                assert bad.is_error
+                if not run_id:
+                    run = await client.call_tool("prepare_run", scope)
+                    assert not run.is_error
+                    run_id = run.structured_content["run_id"]
+                status = await client.call_tool("get_run", {"run_id": run_id})
+                assert not status.is_error and status.structured_content["run_id"] == run_id
+    python.unlink()
+    with pytest.raises(FileNotFoundError):
+        async with stdio_client(params):
+            pytest.fail("missing entry unexpectedly started")
 
 
 @pytest.mark.component
@@ -372,6 +454,15 @@ def local_manual(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     text = (ROOT / "MANUAL.md").read_text("utf8")
     tag = text.splitlines()[0].split(" · ")[1]
+    # A local copy follows its own immutable Host examples, even as the root evolves.
+    for lang, name in (
+        ("toml", "codex.toml"),
+        ("json", "claude-code.json"),
+        ("yaml", "dsh.cordis.patch.yml"),
+    ):
+        path = "docs/hosts/" + name
+        block = next(body for kind, body, _ in c.code_blocks(text) if kind == lang)
+        text = text.replace(block, c.material(path, "refs/tags/" + tag).replace("\r\n", "\n"))
     path = tmp_path / ".local/manuals" / tag / "MANUAL.md"
     path.parent.mkdir(parents=True)
     (tmp_path / "MANUAL.md").write_text(text, encoding="utf8")
@@ -635,3 +726,22 @@ def test_package_actions_in_copy(local_manual):
     with pytest.raises(ValueError, match="Windows 包 upgrade"):
         c.validate(text.replace(" -BackupRoot $backup", ""), "dev", document=local_manual)
     c.validate(text, "dev", document=local_manual)
+
+
+@pytest.mark.contract
+def test_single_file_manual(monkeypatch):
+    tag = "v0.1.15"
+    sha = "a" * 40
+    monkeypatch.setattr(c.subprocess, "check_output", lambda *a, **kw: sha)
+    text = (ROOT / "MANUAL.md").read_text("utf8").replace("v0.1.14", tag)
+    text = re.sub(r"\x60{3}powershell.*?\x60{3}", "", text, flags=re.S)
+    name = c.vr.installer_name(tag)
+    text += f"\n正式提交 {sha}\n\n[{name}](https://github.com/{c.vr.REPO}/releases/download/{tag}/{name})\n"
+    c.validate(text, "dev")
+    for before, after in [
+        ("/download/" + tag, "/download/latest"),
+        ("Maintenance.exe", ""),
+        (sha, "b" * 40),
+    ]:
+        with pytest.raises(ValueError):
+            c.validate(text.replace(before, after), "dev")

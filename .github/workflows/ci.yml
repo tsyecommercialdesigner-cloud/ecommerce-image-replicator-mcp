@@ -120,6 +120,10 @@ jobs:
             default { throw 'Unknown test layer' }
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile and probe Windows installer
+        if: runner.os == 'Windows' && needs.plan.outputs.level == 'main' && needs.plan.outputs.scope == 'regular'
+        shell: pwsh
+        run: ./scripts/ci/installer.ps1 -Stage probe
       - id: report
         shell: bash
         env:

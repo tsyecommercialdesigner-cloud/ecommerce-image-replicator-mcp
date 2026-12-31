@@ -121,7 +121,7 @@ def published(section, tag, sha):
             1,
             "验证作业",
         )
-    for item in info["packages"]:
+    for item in [*info["packages"], *([info["installer"]] if "installer" in info else [])]:
         need(
             f"{item['name']} | {item['size']} | {item['sha256']}" in section,
             1,
@@ -152,19 +152,16 @@ def material(name: str, revision: str | None) -> str:
 def check_examples(text, revision=None):
     templates = {"toml": "codex.toml", "json": "claude-code.json", "yaml": "dsh.cordis.patch.yml"}
     service = json.loads(material(".mcp.json.example", revision))["mcpServers"][SERVICE]
-    expected = [
-        "--directory",
-        INSTALL,
-        "run",
-        "--no-sync",
-        "python",
-        "-m",
-        "image_replicator",
-        "--project-root",
-        INSTALL,
-    ]
+    command = INSTALL + "/.venv/Scripts/python.exe"
+    prefix = ["-I", "-B"]
+    # Only the historical tag's own template may still use the old uv invocation.
+    if revision and service["command"] == "uv":
+        command = "uv"
+        prefix = ["--directory", INSTALL, "run", "--no-sync", "python"]
+    expected = [*prefix, "-m", "image_replicator", "--project-root", INSTALL]
     need(
-        service["command"] == "uv" and [x.replace("\\", "/") for x in service["args"]] == expected,
+        service["command"].replace("\\", "/") == command
+        and [x.replace("\\", "/") for x in service["args"]] == expected,
         1,
         "启动模板",
     )
@@ -321,6 +318,32 @@ def validate(text, level, *, document=None, offline=False):
     versions = re.findall(
         r"(?m)^\$ExpectedCommit = '([a-f0-9]{40})'$", calls[0][0] if calls else ""
     )
+    single = vr.installer_required(tag)
+    if single:
+        need(not calls, 1, "单文件入口无需脚本")
+        versions = re.findall(r"正式提交 [`]?([a-f0-9]{40})[`]?", text)
+        for term in (
+            vr.installer_name(tag),
+            "双击",
+            "联网",
+            "YES",
+            "已通过",
+            "Maintenance.exe",
+            "按原记录回滚",
+            "离线",
+            "停服",
+            "卸载",
+            "保留",
+            "新增",
+            "OVERWRITE",
+        ):
+            need(term in text, 1, "单文件维护步骤 " + term)
+        need(
+            f"https://github.com/{vr.REPO}/releases/download/{tag}/{vr.installer_name(tag)}"
+            in release_links(text),
+            1,
+            "正式安装入口",
+        )
     need(len(versions) == 1, 1, "正式提交")
     sha = versions[0]
     local = subprocess.check_output(
@@ -384,11 +407,21 @@ def validate(text, level, *, document=None, offline=False):
             "artifacts/",
         ),
     }.items():
+        if single and task in ("安装", "升级", "维护"):
+            continue
+        if single and task == "下载":
+            terms = ("匿名", "联网")
         for term in terms:
             need(term in text, 1, f"{task}步骤中的 {term}")
-    check_calls(calls, tag, sha)
-    if not copy or vr.windows_required(tag) or "start_windows.ps1" in text or "$launcher" in text:
-        check_windows_calls(text)
+    if not single:
+        check_calls(calls, tag, sha)
+        if (
+            not copy
+            or vr.windows_required(tag)
+            or "start_windows.ps1" in text
+            or "$launcher" in text
+        ):
+            check_windows_calls(text)
     if level != "dev":
         record = ROOT / "docs/releases" / f"{tag}.md"
         if not offline:

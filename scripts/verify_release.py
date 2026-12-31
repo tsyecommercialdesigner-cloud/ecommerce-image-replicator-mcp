@@ -103,11 +103,43 @@ def packages(tag, files):
     return [dict(name=k, size=len(v), sha256=digest(v)) for k, v in sorted(files.items())]
 
 
+def installer_required(tag):
+    return tuple(map(int, tag[1:].split("."))) > (0, 1, 14)
+
+
+def installer_name(tag):
+    return f"{PACKAGE}-{tag[1:]}-win-x64.exe"
+
+
+def manifest(tag, files, *, trusted_entry=None):
+    """Legacy manifests stay byte-identical. Only member replay can omit the EXE."""
+    if not installer_required(tag):
+        require(trusted_entry is None)
+        return packages(tag, files)
+    assets = dict(files)
+    name = installer_name(tag)
+    if name in assets:
+        data = assets.pop(name)
+        require(data and trusted_entry is None)
+        entry = dict(name=name, size=len(data), sha256=digest(data))
+    else:
+        entry = trusted_entry
+        require(
+            isinstance(entry, dict)
+            and set(entry) == {"name", "size", "sha256"}
+            and entry["name"] == name
+            and type(entry["size"]) is int
+            and entry["size"] > 0
+            and oid(entry["sha256"], 64)
+        )
+    return dict(packages=packages(tag, assets), installer=entry)
+
+
 def local(directory):
     return {
         p.name: p.read_bytes()
         for p in Path(directory).iterdir()
-        if p.name.endswith((".whl", ".tar.gz", ".zip"))
+        if p.name.endswith((".whl", ".tar.gz", ".zip", ".exe"))
     }
 
 
@@ -122,7 +154,7 @@ def frozen(tag, artifact, run, attempt):
     with zipfile.ZipFile(io.BytesIO(request(f"actions/artifacts/{int(artifact)}/zip", True))) as z:
         require(len(z.namelist()) == len(set(z.namelist())))
         files = {n: z.read(n) for n in z.namelist()}
-    packages(tag, files)
+    manifest(tag, files)
     return files
 
 
@@ -181,7 +213,9 @@ def _run(run_id: int, attempt: int | None = None) -> dict:
     return run
 
 
-def attestation(run_id, sha, summary=None, *, full=False, attempt=None, independent=False):
+def attestation(
+    run_id, sha, summary=None, *, full=False, attempt=None, independent=False, installer=False
+):
     run = _run(run_id, attempt)
     main = summary is None
     workflow = ".github/workflows/" + ("ci.yml" if main else "release.yml")
@@ -219,6 +253,8 @@ def attestation(run_id, sha, summary=None, *, full=False, attempt=None, independ
         steps["validate / install (windows-latest)"].append(
             "Verify historical upgrades and rollbacks"
         )
+        if installer:
+            steps["validate / install (windows-latest)"].append("Prepare pinned bootstrap runtime")
     jobs = checked_jobs(run, names, steps=steps)
     return dict(
         workflow=workflow,
@@ -546,8 +582,8 @@ def evidence(
     kind = evidence_format(tag, sha)
     require(kind in (1, 2, 3) and len(sha) == len(definition))
     identity(tag, definition)
-    items = packages(tag, files)
-    checksum = digest(canonical(items))
+    bundle = manifest(tag, files)
+    checksum = digest(canonical(bundle))
     summary = f"verify {sha} {checksum}"
     if kind == 3:
         # v0.1.13 predates original records. Never infer legacy mode from missing assets.
@@ -569,7 +605,7 @@ def evidence(
         tag=tag,
         version=tag[1:],
         target=sha,
-        packages=items,
+        **(bundle if installer_required(tag) else dict(packages=bundle)),
         manifest_sha256=checksum,
         artifact_id=int(artifact),
         **(
@@ -585,11 +621,12 @@ def evidence(
             full=kind >= 2,
             attempt=release_attempt,
             independent=kind == 3,
+            installer=installer_required(tag),
         ),
     )
 
 
-def local_evidence(tag, sha, files, raw):
+def local_evidence(tag, sha, files, raw, *, trusted_entry=None):
     """Check bytes and version boundaries. Caller authenticates the record separately."""
     kind = evidence_format(tag, sha)
     info = json.loads(raw)
@@ -606,8 +643,12 @@ def local_evidence(tag, sha, files, raw):
         and ("publication" in info) == (kind == 3)
         and "release" in info
     )
-    items = packages(tag, files)
-    require(info["packages"] == items and info["manifest_sha256"] == digest(canonical(items)))
+    bundle = manifest(tag, files, trusted_entry=trusted_entry)
+    require(("installer" in info) == installer_required(tag))
+    if installer_required(tag):
+        require(info["installer"] == bundle["installer"])
+    require(info["packages"] == (bundle["packages"] if installer_required(tag) else bundle))
+    require(info["manifest_sha256"] == digest(canonical(bundle)))
     return info
 
 
@@ -687,6 +728,7 @@ def member_record(info, published, bootstrap=None, application=None):
         bootstrap_sha256=bootstrap,
         evidence_sha256=digest(canonical(info)),
         packages=info["packages"],
+        **({"installer": info["installer"]} if "installer" in info else {}),
         attempts=[(j["run_id"], j["attempt"]) for j in verification_jobs(info)],
         publication=info.get("publication"),
     )
@@ -699,7 +741,8 @@ def verify_local(tag, sha, pins, directory):
     raw = (directory / EVIDENCE).read_bytes()
     require(trusted["evidence_sha256"] == digest(raw))
     files = local(directory)
-    info = local_evidence(tag, sha, files, raw)
+    entry = None if installer_name(tag) in files else trusted.get("installer")
+    info = local_evidence(tag, sha, files, raw, trusted_entry=entry)
     expected = member_record(info, trusted["published"], bootstrap_hash(files), managed(files))
     require(canonical(trusted) == canonical(expected))
     return info

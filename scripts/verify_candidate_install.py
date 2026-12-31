@@ -110,7 +110,7 @@ def main():
         for name, data in files.items():
             (args.directory / name).write_bytes(data)
     files = vr["local"](args.directory)
-    items = vr["packages"](tag, files)
+    items = vr["manifest"](tag, files)
     (wheel,) = args.directory.glob("*.whl")
     (source,) = args.directory.glob("*.tar.gz")
     version = tag[1:]
