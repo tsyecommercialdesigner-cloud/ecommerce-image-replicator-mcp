@@ -1,0 +1,47 @@
+{
+  "attempts": [
+    [
+      52741138793,
+      1
+    ],
+    [
+      52865654413,
+      1
+    ]
+  ],
+  "bootstrap_sha256": "33b16ae8ed7e9c7f202e0940b207bb1f7afd40570b3cc1dc3ee08d3ce12f04aa",
+  "evidence_sha256": "dae5501d65484914024367006f09c15a8dc911bd483bce8018bd3f6e801ec226",
+  "format": 3,
+  "managed": {
+    "ecommerce_image_replicator_mcp-0.1.14-py3-none-any.whl": "bbba4df59ef70a7a30a927bb9bff98ba62ec9f75eb2dfd5183cb74d76fdacb46",
+    "pyproject.toml": "813f97e85fb5a9e8276753e17f9078cdfcf9233f51d6463ee5954fe572678720",
+    "runtime.txt": "7262f3ca4bcd70a537e118097f4c96fca00769570a99f44dc92154602fe46e6c",
+    "uv.lock": "dbd1649d32604246cb162df8ae3d6a34e6f0406c4ed1d6db2591e926e12927f1"
+  },
+  "packages": [
+    {
+      "name": "ecommerce-image-replicator-mcp-0.1.14-windows.zip",
+      "sha256": "b743c9ffcd24596c5132aa0ecb8cdbd4478033453fd53f08e9ae525e8af7ef0b",
+      "size": 244239651
+    },
+    {
+      "name": "ecommerce_image_replicator_mcp-0.1.14-py3-none-any.whl",
+      "sha256": "bbba4df59ef70a7a30a927bb9bff98ba62ec9f75eb2dfd5183cb74d76fdacb46",
+      "size": 80218
+    },
+    {
+      "name": "ecommerce_image_replicator_mcp-0.1.14.tar.gz",
+      "sha256": "8919ad2cac652a60594e1cbda0ec77fc1cddad6e03a60356303432da7a65ce81",
+      "size": 607712
+    }
+  ],
+  "platform": "windows-x86_64",
+  "publication": {
+    "attempt": 1,
+    "run_id": 52870249064
+  },
+  "published": "2026-12-31T00:33:21Z",
+  "repository": "tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp",
+  "tag": "v0.1.14",
+  "target": "23db390215679d615adb6685834c6b4dad9ace51"
+}

@@ -1,0 +1,28 @@
+schema_version = "1.1"
+
+[project]
+type = "mcp-server"
+id = "ecommerce-image-replicator-mcp"
+name = "电商竞品图复刻 MCP"
+
+[installer]
+framework = "inno-setup"
+compiler_version = "7.1.1"
+architecture = "x64"
+scope = "user"
+
+[distribution]
+modes = ["online", "offline"]
+repository = "tsyecommercialdesigner-cloud/ecommerce-image-replicator-mcp"
+
+[runtime]
+kind = "python"
+version = "3.12.14"
+provision = "self-contained"
+
+[maintenance]
+level = 3
+independent = true
+adapter = "ecommerce-image-replicator-mcp"
+migration = false
+preserve = ["config", "history", "outputs"]

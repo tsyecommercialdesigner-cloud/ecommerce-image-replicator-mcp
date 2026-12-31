@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
@@ -14,7 +16,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PREVIOUS = "v0.1.14"
+CROSS = "package-" + PREVIOUS
 WINDOWS_BASELINES = (
+    PREVIOUS,
+    CROSS,
     "v0.1.13",
     "v0.1.12",
     "v0.1.7",
@@ -25,6 +31,7 @@ WINDOWS_BASELINES = (
     "package",
 )
 TARGETS = {
+    PREVIOUS: "23db390215679d615adb6685834c6b4dad9ace51",
     "v0.1.13": "2596b76605d7dc190064d36a86ef45c2e7e96127",
     "v0.1.12": "aeaf8605df10fcab3120b237ee423f59934116bd",
     "v0.1.11": "8d63383d87fb224fcfce98e51eb7853dea9cfee2",
@@ -71,13 +78,11 @@ def candidate_tag(project_toml):
 
 
 def candidate_materials(dist, pins, sha):
-    import runpy
-
     vr = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
     files = vr["local"](dist)
     (wheel,) = dist.glob("*.whl")
     tag = "v" + wheel.name.split("-")[1]
-    packages = vr["packages"](tag, files)
+    packages = vr["manifest"](tag, files)
     info = dict(
         format=3,
         repository=vr["REPO"],
@@ -87,7 +92,7 @@ def candidate_materials(dist, pins, sha):
         candidate=dict(run_id=1, attempt=1),
         release=dict(run_id=2, attempt=1),
         publication=dict(run_id=3, attempt=1),
-        packages=packages,
+        **(packages if isinstance(packages, dict) else dict(packages=packages)),
         manifest_sha256=vr["digest"](vr["canonical"](packages)),
     )
     (dist / vr["EVIDENCE"]).write_bytes(vr["canonical"](info))
@@ -148,30 +153,79 @@ def offline_entry(run, command, env, report, mode, op):
             report["proxy_attempts"][key] += counts[key]
 
 
+def previous_materials(folder, target, local=None):
+    vr = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
+    assert vr["installer_required"](target)
+    pins = ROOT / "installer" / f"{PREVIOUS}.json"
+    data = json.loads(pins.read_bytes())
+    folder.mkdir()
+    for item in [*data["packages"], dict(name=vr["EVIDENCE"], sha256=data["evidence_sha256"])]:
+        name = item["name"]
+        assert Path(name).name == name
+        dest = folder / name
+        url = f"https://github.com/{vr['REPO']}/releases/download/{PREVIOUS}/{name}"
+        if local:
+            shutil.copyfile(local / name, dest)
+        else:
+            subprocess.run(
+                ["curl.exe", "-q", "-fsSL", "--retry", "2", "--max-time", "240", "-o", dest, url],
+                check=True,
+            )
+        assert vr["digest"](dest.read_bytes()) == item["sha256"]
+    vr["verify_local"](PREVIOUS, TARGETS[PREVIOUS], pins, folder)
+    return pins
+
+
 def windows_matrix(args, temporary, env, run, report):
-    dist = temporary / "downloads"
+    dist = temporary / "files"
     dist.mkdir()
     for path in args.dist.iterdir():
-        if path.name.endswith((".whl", ".tar.gz", ".zip")):
+        if path.name.endswith((".whl", ".tar.gz", ".zip", ".exe")):
             shutil.copyfile(path, dist / path.name)
     pins = temporary / "pins.json"
     tools = temporary / "tools"
     tag = candidate_materials(dist, pins, args.candidate)
+    cross = args.baseline == CROSS
+    package = cross or args.baseline == "package"
+    if cross:
+        old = temporary / "old"
+        previous = previous_materials(old, tag, args.previous_files)
+        entry_exe = next(dist.glob("*.exe"))
+        runtime = next((ROOT / ".cache/installer-input").glob("python-*-embed-amd64.zip"))
+        shutil.copyfile(runtime, temporary / runtime.name)
+        env["LOCALAPPDATA"] = str(temporary / "user")
+        trusted = Path(env["LOCALAPPDATA"]) / "ecommerce-image-replicator-mcp/releases" / tag
+        trusted.mkdir(parents=True)
+        shutil.copyfile(pins, trusted / "release.json")
     env.update(GIT_TERMINAL_PROMPT="0", UV_PYTHON_DOWNLOADS="never")
     for key in list(env):
         if key.startswith(("GH_", "GITHUB_")):
             env.pop(key)
     # Warm only the isolated dependency cache before monitoring member commands.
     if env.get("UV_OFFLINE") != "1":
-        warm = temporary / "warm"
-        warm.mkdir()
         with zipfile.ZipFile(next(dist.glob("*.zip"))) as z:
-            for name in ("pyproject.toml", "uv.lock"):
-                z.extract(name, warm)
-        run(
-            ["uv", "sync", "--locked", "--no-dev", "--no-install-project", "--python", "3.12.14"],
-            warm,
-        )
+            uv = z.extract("private/uv/uv.exe", temporary)
+        for bundle in [dist, old] if cross else [dist]:
+            warm = temporary / ("warm-" + bundle.name)
+            warm.mkdir()
+            with zipfile.ZipFile(next(bundle.glob("*.zip"))) as z:
+                for name in ("pyproject.toml", "uv.lock"):
+                    z.extract(name, warm)
+            run(
+                [
+                    uv,
+                    "sync",
+                    "--no-config",
+                    "--locked",
+                    "--no-dev",
+                    "--no-install-project",
+                    "--python",
+                    "3.12.14",
+                ],
+                warm,
+            )
+    if cross:
+        shutil.copytree(env["UV_CACHE_DIR"], temporary / "cache")
     report["observations"] = {}
     report["modes"] = {}
     counts = report["proxy_attempts"] = {"github": 0, "other": 0}
@@ -190,9 +244,9 @@ def windows_matrix(args, temporary, env, run, report):
                 "-File",
                 ROOT / "scripts/start_windows.ps1",
                 "-Pins",
-                pins,
+                previous if cross else pins,
                 "-Files",
-                dist,
+                old if cross else dist,
                 "-Tools",
                 tools,
                 "-Action",
@@ -205,7 +259,11 @@ def windows_matrix(args, temporary, env, run, report):
             return json.loads(result.splitlines()[-1])
 
         target = ["-Tag", tag, "-ExpectedCommit", args.candidate]
-        if args.baseline == "package":
+        if cross:
+            entry("install", "-Tag", PREVIOUS, "-ExpectedCommit", TARGETS[PREVIOUS])
+            original = (app / ".eir-install.json").read_bytes()
+            assert json.loads(original)["commit"] == TARGETS[PREVIOUS]
+        elif package:
             entry("install", *target)
         else:
             run(["git", "clone", "--no-local", "--no-checkout", ROOT, app])
@@ -230,57 +288,104 @@ def windows_matrix(args, temporary, env, run, report):
         )
         python = app / ".venv/Scripts/python.exe"
         probe = ROOT / "tests/fixtures/upgrade_probe.py"
-        run([python, probe, "seed", app, workspace, case])
+
+        probe_args = [app, workspace, case, "--stable-entry"]
+        run([python, probe, "seed", *probe_args])
         entry("diagnose")
-        if mode == "overwrite" and args.baseline != "package":
+        if mode == "overwrite" and not package:
             (app / "README.md").write_bytes(b"index\n")
             run(["git", "add", "README.md"], app)
             (app / "README.md").write_bytes(b"disk\n")
             (app / "LICENSE").unlink()
         saved = snapshot([config, workspace])
-        result = entry(
-            "upgrade",
-            *target,
-            "-BackupRoot",
-            backup,
-            "-Workspace",
-            workspace,
-            *(["-Overwrite"] if mode == "overwrite" else []),
-        )
+        if cross:
+            launcher = temporary / entry_exe.name
+            shutil.copyfile(entry_exe, launcher)
+            driver = [sys.executable, ROOT / "tests/fixtures/installer_console.py"]
+            offline_entry(
+                run,
+                [
+                    *driver,
+                    launcher,
+                    app,
+                    "1",
+                    workspace,
+                    "",
+                    "",
+                    "OVERWRITE" if mode == "overwrite" else "",
+                    "YES",
+                ],
+                env,
+                report,
+                mode,
+                "upgrade",
+            )
+            launcher.unlink()
+            (home,) = case.glob(".eir-*/" + tag)
+            (record,) = (home / "backups").glob("replicator-*/record.json")
+            state = json.loads(record.read_bytes())
+            assert state["source"] == TARGETS[PREVIOUS] and state["stage"] == "complete"
+            assert json.loads((app / ".eir-install.json").read_bytes())["version"] == tag[1:]
+            result = state
+        else:
+            result = entry(
+                "upgrade",
+                *target,
+                "-BackupRoot",
+                backup,
+                "-Workspace",
+                workspace,
+                *(["-Overwrite"] if mode == "overwrite" else []),
+            )
         assert snapshot([config, workspace]) == saved
         assert result["target"] == args.candidate
-        run([python, probe, "upgrade", app, workspace, case])
+        run([python, probe, "upgrade", *probe_args])
         (workspace / "new pending receipt").write_text("pending")
         saved = snapshot([config, workspace])
-        record = backup / result["backup_id"] / "record.json"
+        if not cross:
+            record = backup / result["backup_id"] / "record.json"
         if mode == "overwrite":
-            (record.parent / "original/.venv").rename(case / "unavailable")
+            (record.parent / "original/.venv/Scripts/python.exe").rename(case / "unavailable")
         python.unlink()
-        previous = env.copy()
+        saved_env = env.copy()
         env.update(UV_OFFLINE="1", UV_CACHE_DIR=str(case / "empty"))
-        restored = entry("rollback", "-Record", record)
-        assert restored["rebuilt"] == (mode == "overwrite")
+        if cross:
+            offline_entry(
+                run,
+                [*driver, home / "Maintenance.exe", "3", "1", "YES"],
+                env,
+                report,
+                mode,
+                "rollback",
+            )
+            row = json.loads(record.read_bytes())
+            assert row["stage"] == "rolled_back" and row["last_completed"] == 8
+            assert (app / ".eir-install.json").read_bytes() == original
+            restored = dict(marker=row["stage"])
+        else:
+            restored = entry("rollback", "-Record", record)
+            assert restored["rebuilt"] == (mode == "overwrite")
         assert snapshot([config, workspace]) == saved
-        if args.baseline != "package":
+        if not package:
             assert run(["git", "rev-parse", "HEAD"], app) == TARGETS[args.baseline]
             if mode == "overwrite":
                 assert run(["git", "show", ":README.md"], app) == "index"
                 assert (app / "README.md").read_bytes() == b"disk\n" and not (
                     app / "LICENSE"
                 ).exists()
-        run([python, probe, "rollback", app, workspace, case])
-        if args.baseline == "package":
+        run([python, probe, "rollback", *probe_args])
+        if package:
             entry("uninstall")
             assert config.exists() and not python.exists()
         env.clear()
-        env.update(previous)
+        env.update(saved_env)
         report["modes"][mode] = {
             "source": args.baseline,
             "rollback": restored["marker"],
             "status": "passed",
         }
     required = {"diagnose", "upgrade", "rollback"}
-    if args.baseline == "package":
+    if package:
         required.update({"install", "uninstall"})
     assert set(report["observations"]) == {
         f"{mode}/{op}" for mode in ("default", "overwrite") for op in required
@@ -292,8 +397,9 @@ def windows_matrix(args, temporary, env, run, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", help="Git ref to verify against --baseline, then roll back")
-    parser.add_argument("--baseline", choices=[*TARGETS, "package"], default="v0.1.2")
+    parser.add_argument("--baseline", choices=[*TARGETS, "package", CROSS], default="v0.1.2")
     parser.add_argument("--dist", type=Path)
+    parser.add_argument("--previous-files", type=Path)
     args = parser.parse_args()
     if args.dist and (not args.candidate or args.baseline not in WINDOWS_BASELINES):
         parser.error("Specify supported Windows baseline and candidate")
@@ -314,12 +420,16 @@ def main():
         if "API_KEY" in key or key.startswith("GIT_"):
             env.pop(key)
     if not env.get("UV_OFFLINE") or not env.get("UV_CACHE_DIR"):
-        env["UV_CACHE_DIR"] = str(temporary / "cache")
+        env["UV_CACHE_DIR"] = str(temporary / "warm-cache")
     env["PYTHONUTF8"] = "1"
     env["UV_LINK_MODE"] = "copy"
 
     def run(args, cwd=temporary):
         child = env.copy()
+        answers = None
+        if len(args) > 2 and Path(args[1]).name == "installer_console.py":
+            answers = json.dumps(list(map(str, args[3:])))
+            args = args[:3]
         result = subprocess.run(
             [str(a) for a in args],
             cwd=cwd,
@@ -328,7 +438,8 @@ def main():
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=300,
+            input=answers,
+            timeout=480,
         )
         logs.append(
             {
@@ -357,7 +468,11 @@ def main():
             return
         install, workspace = temporary / "installation", temporary / "workspace"
         workspace.mkdir()
-        if args.baseline == "package" or args.candidate and args.baseline in WINDOWS_BASELINES:
+        if (
+            args.baseline in ("package", CROSS)
+            or args.candidate
+            and args.baseline in WINDOWS_BASELINES
+        ):
             parser.error("Windows candidate migration requires --dist and --candidate")
         run(["git", "clone", "--no-local", "--no-checkout", ROOT, install])
         probe = ROOT / "tests/fixtures/upgrade_probe.py"

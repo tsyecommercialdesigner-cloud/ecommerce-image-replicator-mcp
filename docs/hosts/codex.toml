@@ -1,7 +1,6 @@
 [mcp_servers.ecommerce-image-replicator]
-command = "uv"
+command = 'D:\MCP\ecommerce-image-replicator-mcp\.venv\Scripts\python.exe'
 args = [
-  "--directory", 'D:\MCP\ecommerce-image-replicator-mcp',
-  "run", "--no-sync", "python", "-m", "image_replicator",
+  "-I", "-B", "-m", "image_replicator",
   "--project-root", 'D:\MCP\ecommerce-image-replicator-mcp'
 ]

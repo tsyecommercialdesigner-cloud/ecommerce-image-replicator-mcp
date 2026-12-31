@@ -197,7 +197,9 @@ def make_batch(monkeypatch, merged_plan=None):
                 z.writestr(name, b"sample")
             z.writestr(prefix + "-py3-none-any.whl", b"wheel")
         files[v.windows_name(TAG)] = buf.getvalue()
-    digest = v.digest(v.canonical(v.packages(TAG, files)))
+    if v.installer_required(TAG):
+        files[v.installer_name(TAG)] = b"frozen exe"
+    digest = v.digest(v.canonical(v.manifest(TAG, files)))
     api = {}
     for i, name, sha, event, wf in [
         (1, "quality", SHA, "push", "ci"),
@@ -318,6 +320,8 @@ def make_batch(monkeypatch, merged_plan=None):
                         names.append("Test both frozen packages end to end")
                         if "windows" in name:
                             names.append("Verify historical upgrades and rollbacks")
+                            if v.installer_required(TAG):
+                                names.append("Prepare pinned bootstrap runtime")
                     elif name == "validate / build":
                         names = ["Build once"]
                     elif name == "release-quality":
@@ -892,11 +896,13 @@ def test_fourth_layer_required(batch):
         v.official(TAG, SHA)
 
 
-def test_merged_git_tree(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tag", ["v0.1.14", "v0.1.15"])
+def test_merged_git_tree(tmp_path, monkeypatch, tag):
     import subprocess
 
     import ci_policy
 
+    monkeypatch.setattr(sys.modules[__name__], "TAG", tag)
     monkeypatch.setattr(ci_policy, "CHECKOUT", tmp_path)
 
     def git(*args):
@@ -996,6 +1002,9 @@ def test_merged_git_tree(tmp_path, monkeypatch):
     git("commit", "-qm", "backfill")
     monkeypatch.setattr(check_manual, "ROOT", tmp_path)
     url = "https://github.com/" + v.REPO
+    attachments = list(info["packages"])
+    if v.installer_required(TAG):
+        attachments.append(info["installer"])
     section = " ".join(
         [
             f"{url}/releases/tag/{TAG}",
@@ -1006,12 +1015,15 @@ def test_merged_git_tree(tmp_path, monkeypatch):
                 f"{url}/actions/runs/{j['run_id']}/job/{j['job_id']}"
                 for j in v.verification_jobs(info)
             ],
-            *[f"{p['name']} | {p['size']} | {p['sha256']}" for p in info["packages"]],
+            *[f"{p['name']} | {p['size']} | {p['sha256']}" for p in attachments],
         ]
     )
     old = rerun(records, 1)
     release_attempt = rerun(records, 2)
     check_manual.published(section, TAG, target)
+    if v.installer_required(TAG):
+        with pytest.raises(ValueError, match="发行包"):
+            check_manual.published(section.replace(v.installer_name(TAG), "missing"), TAG, target)
     files = tmp_path / "downloads"
     files.mkdir()
     pins = tmp_path / "record.json"
@@ -1257,8 +1269,10 @@ def test_first_write_requires_frozen_validation(monkeypatch, fault):
         rel.publish(TAG, SHA, 1, None, True)
 
 
-def test_validate_draft_resume_offline(monkeypatch):
-    api, record, info = new_batch(monkeypatch)
+@pytest.mark.parametrize("tag", ["v0.1.13", "v0.1.15"])
+def test_validate_draft_resume_offline(monkeypatch, tag):
+    monkeypatch.setattr(sys.modules[__name__], "TAG", tag)
+    api, record, info = make_batch(monkeypatch)
     for key, value in dict(
         TAG=TAG,
         TARGET=SHA,
@@ -1294,7 +1308,9 @@ def test_validate_draft_resume_offline(monkeypatch):
     def gh(operation, *args):
         writes.append(operation)
         if operation == "create":
-            assert Path(args[4]).read_bytes() == v.canonical(info)
+            assets = {Path(p).name: Path(p).read_bytes() for p in args[1 : args.index("--draft")]}
+            assert assets.pop(v.EVIDENCE) == v.canonical(info)
+            assert assets == v.frozen(TAG, 42, 2, 3)
             api["releases?per_page=100&page=1"] = [record]
         else:
             record["draft"] = False
@@ -1540,6 +1556,8 @@ def test_windows_cli_dispatch(tmp_path, monkeypatch):
         else:
             cli()
     assert seen == [
+        "v0.1.14",
+        "package-v0.1.14",
         "v0.1.13",
         "v0.1.12",
         "v0.1.7",
@@ -1549,13 +1567,23 @@ def test_windows_cli_dispatch(tmp_path, monkeypatch):
         "v0.1.11",
         "package",
     ]
+    assert scope["TARGETS"]["v0.1.14"] == "23db390215679d615adb6685834c6b4dad9ace51"
     assert scope["TARGETS"]["v0.1.13"] == "2596b76605d7dc190064d36a86ef45c2e7e96127"
 
 
 def test_windows_freeze_and_migration():
     jobs = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text("utf8"))["jobs"]
     assert jobs["build"]["runs-on"] == "windows-latest"
-    assert "dist/*.zip" in jobs["build"]["steps"][-1]["with"]["path"]
+    frozen = jobs["build"]["steps"][-1]["with"]["path"].split()
+    assert "dist/*.zip" in frozen and "dist/*.exe" in frozen
+    assert 'installer.ps1" -Stage build' in (ROOT / "scripts/ci/release.ps1").read_text("utf8")
+    probe = (ROOT / ".github/workflows/ci.yml").read_text("utf8")
+    assert "installer.ps1 -Stage probe" in probe
+    runtime = jobs["install"]["steps"][-2]
+    assert (
+        runtime["if"] == "runner.os == 'Windows'"
+        and "installer.ps1 -Stage runtime" in runtime["run"]
+    )
     steps = jobs["install"]["steps"]
     assert steps[-1]["name"] == "Verify historical upgrades and rollbacks"
     assert "--dist dist" in steps[-1]["run"]
@@ -1790,3 +1818,42 @@ def test_queue_evidence_uses_all_members(batch, fault):
     else:
         with pytest.raises(ValueError):
             v.verify_candidate(1, SHA, plan)
+
+
+@pytest.mark.parametrize("fault", ["missing", "extra", "bytes", "metadata", "legacy"])
+def test_installer_bound_to_frozen_release(monkeypatch, tmp_path, fault):
+    monkeypatch.setattr(sys.modules[__name__], "TAG", "v0.1.15")
+    api, record, info = make_batch(monkeypatch)
+    record["draft"] = False
+    files = v.frozen(TAG, 42, 2, 3)
+    entry = v.installer_name(TAG)
+    assert len(info["packages"]) == 3 and info["installer"]["name"] == entry
+    folder = tmp_path / "files"
+    folder.mkdir()
+    pins = tmp_path / "release.json"
+    pins.write_bytes(v.export_record(TAG, SHA))
+    for asset in record["assets"]:
+        if asset["name"] != entry:
+            (folder / asset["name"]).write_bytes(api[f"releases/assets/{asset['id']}"])
+    assert v.verify_local(TAG, SHA, pins, folder) == info
+    if fault == "missing":
+        record["assets"] = [a for a in record["assets"] if a["name"] != entry]
+        del files[entry]
+        with pytest.raises(ValueError):
+            v.manifest(TAG, files)
+    elif fault == "extra":
+        record["assets"].append(record["assets"][-1])
+    elif fault == "legacy":
+        files = {k.replace("0.1.15", "0.1.14"): d for k, d in files.items()}
+        with pytest.raises(ValueError):
+            v.manifest("v0.1.14", files)
+        return
+    else:
+        name = entry if fault == "bytes" else v.EVIDENCE
+        item = next(a for a in record["assets"] if a["name"] == name)
+        info["installer"]["size"] += 1
+        data = b"other" if fault == "bytes" else v.canonical(info)
+        item.update(size=len(data), digest="sha256:" + v.digest(data))
+        api[f"releases/assets/{item['id']}"] = data
+    with pytest.raises(ValueError):
+        v.official(TAG, SHA)
