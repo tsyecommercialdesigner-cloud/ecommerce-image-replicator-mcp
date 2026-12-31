@@ -74,6 +74,7 @@ jobs:
           version: '0.12.23'
           python-version: '3.12.14'
           enable-cache: false
+      - run: uv sync --locked
       - name: Build once
         shell: pwsh
         run: ./scripts/ci/release.ps1 -Stage build
@@ -87,6 +88,7 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
             dist/*.zip
+            dist/*.exe
           if-no-files-found: error
   install:
     needs: build
@@ -118,10 +120,14 @@ jobs:
       - name: Test both frozen packages end to end
         shell: pwsh
         run: ./scripts/ci/release.ps1 -Stage install
+      - name: Prepare pinned bootstrap runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/installer.ps1 -Stage runtime
       - name: Verify historical upgrades and rollbacks
         if: runner.os == 'Windows'
         run: |
-          foreach ($version in 'v0.1.13','v0.1.12','v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11','package') {
+          foreach ($version in 'v0.1.14','package-v0.1.14','v0.1.13','v0.1.12','v0.1.7','v0.1.8','v0.1.9','v0.1.10','v0.1.11','package') {
             uv run --no-sync python tests/upgrade_roundtrip.py --baseline $version --candidate $env:TARGET --dist dist
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

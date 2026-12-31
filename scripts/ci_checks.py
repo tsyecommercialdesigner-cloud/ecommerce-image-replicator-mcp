@@ -152,6 +152,7 @@ def main():
                 ".github",
                 ".agents/hooks.json",
                 "GEMINI.md",
+                "installer",
                 "windows-enterprise-runtime",
                 "changes/*/*.md",
                 "specs/*/spec.md",

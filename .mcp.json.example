@@ -1,13 +1,10 @@
 {
   "mcpServers": {
     "ecommerce-image-replicator": {
-      "command": "uv",
+      "command": "D:\\MCP\\ecommerce-image-replicator-mcp\\.venv\\Scripts\\python.exe",
       "args": [
-        "--directory",
-        "D:\\MCP\\ecommerce-image-replicator-mcp",
-        "run",
-        "--no-sync",
-        "python",
+        "-I",
+        "-B",
         "-m",
         "image_replicator",
         "--project-root",

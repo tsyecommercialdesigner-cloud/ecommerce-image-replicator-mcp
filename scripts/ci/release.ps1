@@ -41,6 +41,7 @@ try {
             if (Test-Path -LiteralPath dist) { throw '构建目录必须为全新目录。' }
             uv build
             python scripts/windows_bundle.py --fetch
+            & "$PSScriptRoot/installer.ps1" -Stage build
         }
         'install' {
             # 下载步骤已核对冻结摘要。再确认安装和 stdio 探测未改变附件。
